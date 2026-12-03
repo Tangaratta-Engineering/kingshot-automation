@@ -1,0 +1,41 @@
+# Python / tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Runtime state and output (never commit)
+state.json
+logs/
+STOP
+_STOP
+backup/
+
+# Personal data: raw network captures (cookies/PII) and account screenshots
+captures/
+screenshots/
+user_screenshots/
+
+# Credentials / secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*
+*secret*
+*.token
+adbkey
+adbkey.pub
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/

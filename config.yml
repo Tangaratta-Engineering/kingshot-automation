@@ -1,0 +1,44 @@
+# Kingshot bot configuration. Unknown keys are rejected.
+# There is no dry-run/live setting here: the bot is dry-run unless you pass --live.
+# Relative paths are relative to this file's folder.
+adb:
+  path: 'C:\Program Files\BlueStacks_nxt\HD-Adb.exe'
+  serial: "127.0.0.1:5575"
+
+game:
+  package: com.run.tower.defense
+
+safety:
+  max_taps_per_cycle: 30
+  max_taps_per_hour: 120
+  stop_file: STOP          # create this file to stop the bot
+
+scheduling:
+  fallback_recheck_minutes: 30     # when no end time is known / a read failed
+  wake_jitter_seconds: [20, 90]    # random extra delay added to each wake-up
+  min_sleep_seconds: 60
+  disconnected_backoff_minutes: 60 # "logged in elsewhere"/disconnect: stay away this long
+  observe_interval_minutes: 5      # --observe-only cycle spacing
+
+tasks:
+  construction:
+    enabled: true
+    max_attempts_per_slot: 2
+    replenish: true                # use "Replenish All" (backpack items) on a shortfall
+    max_replenish_per_day: 10      # cap on Replenish All taps per day (0 = never)
+  troop_training:
+    enabled: false                 # enable only after watching a dry-run (run without --live)
+    infantry: true                 # keep each troop type busy; set false to leave one alone
+    cavalry: true
+    archer: true
+    max_attempts_per_type: 1       # tries per idle type per cycle; a retry re-reads the panel
+  auto_join:
+    enabled: true
+    rearm_threshold_minutes: 60
+    expected_full_hours: 8
+    verify_tolerance_minutes: 15   # re-arm counts only if the countdown reads >= full - this
+
+paths:
+  logs: logs
+  state: state.json
+  shots: logs/shots
