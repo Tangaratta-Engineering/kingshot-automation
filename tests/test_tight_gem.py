@@ -36,5 +36,7 @@ def test_inside_check_fails_safe_on_bad_boxes():
     assert gem_icon_inside_box(im, (5000, 5000, 10, 10)) is True
 
 
-def test_only_the_two_panel_tabs_use_the_tight_check():
-    assert TIGHT_GEM_NAV_TARGETS == {"panel_open_tab", "panel_close_tab"}
+def test_only_the_panel_tabs_and_menu_hexes_use_the_tight_check():
+    # plain navigation controls that sit on the moving city scene; never buttons
+    assert TIGHT_GEM_NAV_TARGETS == {"panel_open_tab", "panel_close_tab",
+                                     "menu_upgrade_hex", "menu_research_hex"}

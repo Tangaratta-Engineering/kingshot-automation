@@ -79,6 +79,8 @@ class ConstructionTask:
             return TaskResult("dry_run_stopped", None, str(e))
         except NavigationError as e:
             ctx.log.warning("construction aborted: %s", e)
+            if progress.idle:
+                ctx.state.queue_idle = list(progress.idle)  # retry on the fallback schedule
             self._save_shot(ctx, "construction-aborted")
             if not isinstance(e, navigation.GaveUp):
                 try:
@@ -94,6 +96,11 @@ class ConstructionTask:
             self._close(ctx)
             return TaskResult("failed", None, "no Building Queue rows read (screenshot saved)")
 
+        # Remember which queues are idle BEFORE trying anything: if the run aborts part-way, the
+        # idle slots must still make construction due again on the fallback schedule (not only
+        # when some other queue's build ends).
+        progress.idle = [str(r.index) for r in rows if r.state == "idle"]
+        ctx.state.queue_idle = list(progress.idle)
         attempted: set[int] = set()
         while True:
             row = next((r for r in rows if r.state == "idle" and r.index not in attempted), None)
@@ -404,6 +411,7 @@ class _Progress:
     def __init__(self) -> None:
         self.filled: list[int] = []
         self.unfilled: list[int] = []
+        self.idle: list[str] = []  # queues read idle at the start (kept if the run aborts)
 
     def notes(self) -> str:
         parts = []

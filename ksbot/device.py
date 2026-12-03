@@ -157,7 +157,11 @@ def human_pause(rng: random.Random, lo: float, hi: float,
 # Pure navigation controls that sit on the moving city scene. Their gem check looks inside the
 # control only, because water/roofs behind them are blue. Buttons and every other nav target keep
 # the full margin check.
-TIGHT_GEM_NAV_TARGETS = frozenset({"panel_open_tab", "panel_close_tab"})
+TIGHT_GEM_NAV_TARGETS = frozenset({
+    "panel_open_tab", "panel_close_tab",
+    # the floating building menu's hexes sit on the city scene too (blue roofs set off the margin)
+    "menu_upgrade_hex", "menu_research_hex",
+})
 
 
 # City-scene targets that are not controls: the gem/price detector only fires on blue roofs there,

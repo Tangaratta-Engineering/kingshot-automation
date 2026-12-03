@@ -676,3 +676,15 @@ def test_unknown_after_building_tap_backs_out_with_back_only(tmp_path, monkeypat
     task.run(ctx)
     assert names.count("building_at_camera") == 1 and "Upgrade" not in names
     assert 1 <= dev.backs <= 3
+
+
+def test_aborted_run_still_remembers_the_idle_queue_for_the_fallback_retry(tmp_path, fixtures_dir):
+    # Regression (live, 08:07): the gem guard refused a tap mid-flow, the run aborted, and the idle
+    # queue was never recorded, so construction waited for the OTHER queue's end time (an hour).
+    task, ctx, dev = make(tmp_path, fx(fixtures_dir, "home", "home_panel_open") + [blank()])
+    result = task.run(ctx)
+    assert result.status == "aborted"
+    assert ctx.state.queue_idle == ["1"]
+    ctx.state.task("construction").last_run = T0
+    # busy queue 0 ends in 2 h, but the idle queue 1 brings the retry in at the fallback (30 min)
+    assert task.next_due(ctx.state, T0) == T0 + FALLBACK
