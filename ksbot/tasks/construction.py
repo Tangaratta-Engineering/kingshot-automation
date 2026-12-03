@@ -1,0 +1,325 @@
+"""Construction task: keep every building queue busy.
+
+Flow per cycle: open the growth panel, read the Building Queue rows (recording each busy
+row's end time), and for each idle row tap its arrow (the game's recommended building).
+The game then shows a building info sheet at the bottom of the screen: tap its header
+Upgrade to open the Upgrade requirements screen, tap Upgrade there, and on a resource
+shortfall use "Replenish All" once and retry Upgrade once.
+
+Only Upgrade and Replenish All are ever tapped (plus navigation). Finish/Stop/Buy targets
+are never produced by the parsers and would be refused by the gate. The per-item "Use"
+button is deliberately not used: Replenish All is the button the user chose, and Use would
+need quantity logic (which item, how many) that an OCR slip could turn into a waste of
+backpack items.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from ksbot import navigation, screens
+from ksbot.model import Frame
+from ksbot.navigation import DryRunStop, NavigationError
+from ksbot.screens import QueueRow, Screen
+from ksbot.state import State
+from ksbot.tasks.base import Context, TaskResult
+
+log = logging.getLogger("ksbot.construction")
+
+AFTER_ARROW = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.HOME,
+               Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+AFTER_INFO_UPGRADE = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.HOME,
+                      Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+AFTER_UPGRADE = {Screen.GET_MORE, Screen.UPGRADE, Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
+GRACE_SECONDS = 3.0
+
+
+class ConstructionTask:
+    name = "construction"
+
+    def __init__(self, config) -> None:
+        self.config = config
+
+    # ------------------------------------------------------------ scheduling
+    def next_due(self, state: State, now: datetime) -> datetime | None:
+        return self._due(state, state.task(self.name).last_run, now)
+
+    def _due(self, state: State, last_run: datetime | None, now: datetime) -> datetime | None:
+        if last_run is None:
+            # never ran: look at the panel now. Recorded end times (e.g. from an observe-only
+            # run) say nothing about idle slots, so they must not postpone the first look.
+            return now
+        candidates = list(state.queue_end.values())
+        if state.queue_idle:
+            # idle but unfillable: retry on the slow fallback, never hammer it
+            if last_run is None:
+                candidates.append(now)
+            else:
+                fallback = timedelta(minutes=self.config.scheduling.fallback_recheck_minutes)
+                candidates.append(last_run + fallback)
+        return min(candidates) if candidates else None
+
+    # ------------------------------------------------------------ run
+    def run(self, ctx: Context) -> TaskResult:
+        progress = _Progress()
+        try:
+            return self._run(ctx, progress)
+        except DryRunStop as e:
+            return TaskResult("dry_run_stopped", None, str(e))
+        except NavigationError as e:
+            ctx.log.warning("construction aborted: %s", e)
+            self._save_shot(ctx, "construction-aborted")
+            if not isinstance(e, navigation.GaveUp):
+                try:
+                    navigation.ensure_home(ctx)
+                except (NavigationError, DryRunStop) as e2:
+                    ctx.log.warning("construction: could not get back home: %s", e2)
+            return TaskResult("aborted", None, f"{e}; {progress.notes()}".strip("; "))
+
+    def _run(self, ctx: Context, progress: "_Progress") -> TaskResult:
+        _, rows = self._read_panel(ctx)
+        if not rows:
+            self._save_shot(ctx, "construction-no-rows")
+            self._close(ctx)
+            return TaskResult("failed", None, "no Building Queue rows read (screenshot saved)")
+
+        attempted: set[int] = set()
+        while True:
+            row = next((r for r in rows if r.state == "idle" and r.index not in attempted), None)
+            if row is None:
+                break
+            attempted.add(row.index)
+            started = self._fill_slot(ctx, row)
+            # Re-open the panel: it confirms the row is now busy and its timer wins over
+            # the duration read from the Upgrade button.
+            frame, rows = self._read_panel(ctx)
+            now_row = rows[row.index] if row.index < len(rows) else None
+            if now_row is not None and now_row.state == "busy":
+                progress.filled.append(row.index)
+            else:
+                if started:
+                    ctx.log.warning("slot %d: Upgrade was tapped but the panel does not show it "
+                                    "busy", row.index)
+                progress.unfilled.append(row.index)
+
+        still_idle = [str(r.index) for r in rows if r.state == "idle"]
+        ctx.state.queue_idle = still_idle or [str(i) for i in progress.unfilled if not rows]
+        self._close(ctx)
+        done = ctx.now()
+        status = "ok" if not progress.unfilled and not still_idle else "skipped"
+        return TaskResult(status, self._due(ctx.state, done, done), progress.notes())
+
+    # ------------------------------------------------------------ panel
+    def _read_panel(self, ctx: Context) -> tuple[Frame, list[QueueRow]]:
+        frame = navigation.open_building_panel(ctx)
+        rows = screens.parse_building_queue(frame)
+        self._record(ctx, rows)
+        return frame, rows
+
+    def _record(self, ctx: Context, rows: list[QueueRow]) -> None:
+        st, now = ctx.state, ctx.now()
+        for row in rows:
+            idx = str(row.index)
+            if row.state == "busy":
+                if row.remaining is not None:
+                    st.queue_end[idx] = now + row.remaining
+                    ctx.log.info("queue %s busy, ends %s", idx, st.queue_end[idx].strftime("%H:%M:%S"))
+                else:
+                    ctx.log.info("queue %s busy, timer not read", idx)
+            elif row.state == "idle":
+                st.queue_end.pop(idx, None)
+                if row.idle_window is not None:
+                    st.queue_idle_expiry = now + row.idle_window
+                ctx.log.info("queue %s idle (%s)", idx, row.label)
+            else:
+                ctx.log.info("queue %s in an unknown state (%s); not touching it", idx, row.label)
+
+    def _close(self, ctx: Context) -> None:
+        try:
+            navigation.ensure_home(ctx)
+        except DryRunStop as e:
+            ctx.log.info("%s", e)  # reading finished; only the closing tap was simulated
+
+    # ------------------------------------------------------------ one slot
+    def _fill_slot(self, ctx: Context, row: QueueRow) -> bool:
+        attempts = max(1, self.config.tasks.construction.max_attempts_per_slot)
+        for attempt in range(1, attempts + 1):
+            if row.arrow is None:
+                ctx.log.warning("slot %d: no arrow found; skipping", row.index)
+                return False
+            navigation.tap(ctx, row.arrow, f"queue arrow, row {row.index}")
+            frame, screen = self._resolve(ctx, AFTER_ARROW, {Screen.UPGRADE, Screen.GET_MORE,
+                                                             Screen.BUILDING_INFO})
+            if screen == Screen.BUILDING_INFO:
+                frame, screen = self._open_upgrade_from_sheet(ctx, row.index, frame)
+                if screen is None:
+                    return False
+            if screen == Screen.UPGRADE:
+                return self._upgrade(ctx, row.index, frame)
+            if screen == Screen.GET_MORE:  # the sheet's Upgrade led straight to a shortfall
+                return self._shortfall_first(ctx, row.index, frame)
+            ctx.log.warning("slot %d: recommended building not upgradable or blocked "
+                            "(screen after arrow: %s)", row.index, screen.name)
+            self._save_shot(ctx, f"construction-slot{row.index}-{screen.name.lower()}")
+            if screen in (Screen.HOME, Screen.HOME_PANEL_OPEN) and attempt < attempts:
+                _, rows = self._read_panel(ctx)
+                again = rows[row.index] if row.index < len(rows) else None
+                if again is None or again.state != "idle":
+                    return again is not None and again.state == "busy"
+                row = again
+                continue
+            navigation.ensure_home(ctx)
+            return False
+        return False
+
+    def _open_upgrade_from_sheet(self, ctx: Context, index: int, frame: Frame
+                                 ) -> tuple[Frame, Screen | None]:
+        """Building info sheet -> tap its header 'Upgrade' -> next screen. Returns
+        (frame, screen); screen None means the slot was aborted (already backed out)."""
+        info = screens.parse_building_info(frame)
+        if info is None or info.upgrade_button is None:
+            self._abort_slot(ctx, index, "building info sheet without a usable Upgrade button",
+                             frame)
+            return frame, None
+        ctx.log.info("slot %d: building info sheet %r, opening its Upgrade", index, info.title)
+        navigation.tap(ctx, info.upgrade_button, f"Upgrade on building info sheet, slot {index}")
+        frame, screen = self._resolve(ctx, AFTER_INFO_UPGRADE, {Screen.UPGRADE, Screen.GET_MORE})
+        if screen in (Screen.UPGRADE, Screen.GET_MORE):
+            return frame, screen
+        self._abort_slot(ctx, index, f"info sheet Upgrade tapped but screen is {screen.name}",
+                         frame)
+        return frame, None
+
+    def _shortfall_first(self, ctx: Context, index: int, frame: Frame) -> bool:
+        """Get More reached before the Upgrade screen: Replenish All once, then continue."""
+        if not self._replenish(ctx, frame):
+            return self._abort_slot(ctx, index, "resource shortfall not resolved", frame)
+        frame, screen = navigation.screenshot_and_identify(ctx)
+        if screen != Screen.UPGRADE:
+            return self._abort_slot(ctx, index, f"expected Upgrade screen after Replenish All, "
+                                    f"saw {screen.name}", frame)
+        return self._upgrade(ctx, index, frame, replenished=True)
+
+    def _upgrade(self, ctx: Context, index: int, frame: Frame, replenished: bool = False) -> bool:
+        info = screens.parse_upgrade_screen(frame)
+        if info is None or info.upgrade_button is None:
+            return self._abort_slot(ctx, index, "no Upgrade button (blocked prerequisite or "
+                                    "unrecognised screen)", frame)
+        duration = info.upgrade_duration
+        ctx.log.info("slot %d: upgrading %r%s", index, info.title,
+                     f", takes {duration}" if duration else "")
+        navigation.tap(ctx, info.upgrade_button, f"Upgrade, slot {index}")
+        frame, screen = self._resolve(ctx, AFTER_UPGRADE,
+                                      {Screen.GET_MORE, Screen.HOME, Screen.HOME_PANEL_OPEN})
+
+        if screen == Screen.GET_MORE:
+            if replenished:
+                return self._abort_slot(ctx, index, "still short after Replenish All", frame)
+            if not self._replenish(ctx, frame):
+                return self._abort_slot(ctx, index, "resource shortfall not resolved", frame)
+            frame, screen = navigation.screenshot_and_identify(ctx)
+            if screen != Screen.UPGRADE:
+                return self._abort_slot(ctx, index, f"expected Upgrade screen after "
+                                        f"Replenish All, saw {screen.name}", frame)
+            info = screens.parse_upgrade_screen(frame)
+            if info is None or info.upgrade_button is None:
+                return self._abort_slot(ctx, index, "no Upgrade button after Replenish All", frame)
+            duration = duration or info.upgrade_duration
+            navigation.tap(ctx, info.upgrade_button, f"Upgrade again after Replenish All, slot {index}")
+            frame, screen = self._resolve(ctx, AFTER_UPGRADE,
+                                          {Screen.GET_MORE, Screen.HOME, Screen.HOME_PANEL_OPEN})
+            if screen == Screen.GET_MORE:
+                return self._abort_slot(ctx, index, "still short after Replenish All", frame)
+
+        if screen in (Screen.HOME, Screen.HOME_PANEL_OPEN):
+            if duration is not None:
+                ctx.state.queue_end[str(index)] = ctx.now() + duration
+            ctx.log.info("slot %d: upgrade started", index)
+            return True
+        return self._abort_slot(ctx, index, f"Upgrade tapped but screen is {screen.name}; "
+                                "not touching anything unrecognised", frame)
+
+    def _abort_slot(self, ctx: Context, index: int, why: str, frame: Frame | None = None) -> bool:
+        ctx.log.warning("slot %d aborted: %s", index, why)
+        self._save_shot(ctx, f"construction-slot{index}-abort")
+        navigation.ensure_home(ctx)
+        return False
+
+    # ------------------------------------------------------------ shortfall
+    def _replenish(self, ctx: Context, frame: Frame) -> bool:
+        """Press Replenish All on the Get More dialog. True = back on the Upgrade screen
+        with the requirement met. Never buys, never taps per-item Use."""
+        cfg = self.config.tasks.construction
+        today = ctx.now().date()
+        used = ctx.state.counter("replenish", today)
+        if not cfg.replenish:
+            ctx.log.info("shortfall: replenish disabled in config")
+            return False
+        if used >= cfg.max_replenish_per_day:
+            ctx.log.warning("shortfall: daily Replenish All cap reached (%d)", cfg.max_replenish_per_day)
+            return False
+        info = screens.parse_get_more(frame)
+        if info is None or info.replenish_all is None:
+            ctx.log.warning("shortfall: no Replenish All button found")
+            return False
+        ctx.log.info("shortfall: %s have %s need %s", info.resource or "?", info.have, info.need)
+        navigation.tap(ctx, info.replenish_all, f"Replenish All ({info.resource or 'resource'})")
+        ctx.state.bump("replenish", today)
+        frame, screen = self._resolve(ctx, AFTER_REPLENISH, {Screen.UPGRADE, Screen.UNKNOWN})
+        if screen == Screen.UNKNOWN:
+            ctx.log.warning("shortfall: unrecognised screen after Replenish All; touching nothing")
+            return False
+        if screen == Screen.GET_MORE:
+            after = screens.parse_get_more(frame)
+            enough = (after is not None and after.have is not None and after.need is not None
+                      and after.have >= after.need)
+            if not enough:
+                ctx.log.warning("shortfall: backpack items did not cover it (have %s need %s)",
+                                getattr(after, "have", None), getattr(after, "need", None))
+                return False
+            navigation.tap(ctx, after.close_x, "close Get More dialog")
+            frame, screen = navigation.wait_for(ctx, {Screen.UPGRADE})
+        return screen == Screen.UPGRADE
+
+    # ------------------------------------------------------------ helpers
+    def _resolve(self, ctx: Context, expected: set[Screen], definitive: set[Screen]
+                 ) -> tuple[Frame, Screen]:
+        """wait_for, plus one patient re-check when the settled screen is not a real answer
+        yet (camera still moving, dialog still closing)."""
+        frame, screen = navigation.wait_for(ctx, expected)
+        if screen not in definitive:
+            ctx.sleep(GRACE_SECONDS)
+            frame2, screen2 = navigation.screenshot_and_identify(ctx)
+            if screen2 in definitive:
+                return frame2, screen2
+        return frame, screen
+
+    def _save_shot(self, ctx: Context, tag: str) -> None:
+        try:
+            import cv2
+
+            frame = getattr(ctx.device, "last_frame", None)
+            if frame is None:
+                return
+            d = self.config.shots_dir
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{ctx.now().strftime('%Y%m%d-%H%M%S')}-{tag}.png"
+            cv2.imwrite(str(path), frame.image)
+            ctx.log.info("saved screenshot %s", path)
+        except Exception:  # noqa: BLE001 - best effort
+            ctx.log.debug("could not save screenshot", exc_info=True)
+
+
+class _Progress:
+    def __init__(self) -> None:
+        self.filled: list[int] = []
+        self.unfilled: list[int] = []
+
+    def notes(self) -> str:
+        parts = []
+        if self.filled:
+            parts.append(f"filled queue(s) {self.filled}")
+        if self.unfilled:
+            parts.append(f"could not fill queue(s) {self.unfilled}")
+        return "; ".join(parts)
