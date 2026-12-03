@@ -63,3 +63,23 @@ the file exists.
 | `disconnected_logged_in_elsewhere.png` | live capture (unattended run) | The `Tips` dialog 'The account has been logged in on another device. Please sign in again on this device.' over the blurred city; buttons `Contact Us` (left, NEVER tap) and teal `Reconnect` (right, box ~(369,759,304,82)). Used for the reconnect parser and gate tests |
 | `building_bubble_stable_after_arrow_native.png` | live capture | City view right after the construction queue-arrow tap: the Stable (Lv 11) at the screen centre, white troop bubble above it, tutorial hand on the bubble, no menu/sheet (classified HOME) |
 | `building_bubble_barracks_after_tick_native.png` | live capture | City view right after the Completed tick on Infantry: the Barracks with a bubble ('z') and the hand on it, no menu |
+
+## Tech Research fixtures
+
+Derived (layout-only, NOT native) from the user's screenshots `user_screenshots/Tech_Research*.png` by `tools/make_tech_fixtures.py` (cropped to the game area, resized to 720x1280; see `derived/README.md`): `derived/tech_panel_idle.png`, `derived/tech_academy_menu.png`, `derived/tech_tree.png`, `derived/tech_node_popup.png`, `derived/tech_tree_in_progress.png`. `tests/test_tech_screens.py` runs on them and the tests that need a native capture skip until it exists.
+
+### Native captures to take for Tech Research (`python kingshot.py shot <name>`, copy to `tests/fixtures/<name>.png`)
+
+```
+tech_panel_idle        # growth panel open, Tech Research row Idle (and tech_row_busy: row with the countdown)
+tech_row_completed     # panel with a Completed Tech Research row (does it show a tick like troops?)
+tech_academy_menu      # Academy hex menu Details / Upgrade / Research, no tutorial hand
+tech_academy_menu_hand # same with the tutorial hand on Research
+tech_tree              # Tech Research tree, Growth tab, top of the tree, no research running
+tech_tree_scrolled     # same after scrolling down (locked nodes visible, to confirm the grey look)
+tech_tree_in_progress  # tree with the bottom bar: name, countdown, Help, red "-"
+tech_node_popup        # node popup, cost met (Finish with gems, teal Research)
+tech_node_popup_short  # node popup with a red (short) cost, if reachable
+tech_node_popup_locked # popup of a locked node
+```
+Also useful: the Academy bubble when a research finished, and the bar after Help was tapped.

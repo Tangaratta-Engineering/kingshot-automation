@@ -23,6 +23,7 @@ def _guard(real):
 def no_real_input(monkeypatch):
     monkeypatch.setattr(AdbDevice, "_send_tap", _forbid)
     monkeypatch.setattr(AdbDevice, "_send_back", _forbid)
+    monkeypatch.setattr(AdbDevice, "_send_swipe", _forbid)
     monkeypatch.setattr(subprocess, "run", _guard(subprocess.run))
     monkeypatch.setattr(subprocess, "Popen", _guard(subprocess.Popen))
 

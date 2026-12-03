@@ -38,6 +38,9 @@ AFTER_INFO_UPGRADE = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Scr
 AFTER_UPGRADE = {Screen.GET_MORE, Screen.UPGRADE, Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
 AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
 GRACE_SECONDS = 3.0
+ALLOWED_BUTTONS = frozenset({"Upgrade", "Replenish All"})
+# targets that belong to other tasks (Research / tech tree, troop collection, reconnect)
+FORBIDDEN_NAV = frozenset({"menu_research_hex", "tech_node", "research_help", "reconnect_button"})
 
 
 class ConstructionTask:
@@ -156,7 +159,7 @@ class ConstructionTask:
             if row.arrow is None:
                 ctx.log.warning("slot %d: no arrow found; skipping", row.index)
                 return False
-            navigation.tap(ctx, row.arrow, f"queue arrow, row {row.index}")
+            self._tap(ctx, row.arrow, f"queue arrow, row {row.index}")
             frame, screen = self._resolve(ctx, AFTER_ARROW, {Screen.UPGRADE, Screen.GET_MORE,
                                                              Screen.BUILDING_INFO,
                                                              Screen.BUILDING_MENU})
@@ -170,7 +173,7 @@ class ConstructionTask:
                     building_tapped = True
                     ctx.log.info("slot %d: city view after the arrow; tapping the building once",
                                  row.index)
-                    navigation.tap(ctx, target, f"tap the building at the camera, slot {row.index}")
+                    self._tap(ctx, target, f"tap the building at the camera, slot {row.index}")
                     frame, screen = self._resolve(ctx, AFTER_ARROW, {
                         Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.BUILDING_MENU})
             if screen == Screen.BUILDING_MENU:  # floating Details / Upgrade / <third> hex menu
@@ -209,7 +212,7 @@ class ConstructionTask:
             self._abort_slot(ctx, index, "building menu without a usable Upgrade hex", frame)
             return frame, None
         ctx.log.info("slot %d: building menu, tapping its Upgrade hex", index)
-        navigation.tap(ctx, hexagon, f"Upgrade hex on building menu, slot {index}")
+        self._tap(ctx, hexagon, f"Upgrade hex on building menu, slot {index}")
         frame, screen = self._resolve(ctx, AFTER_MENU_UPGRADE,
                                       {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO})
         if screen in (Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO):
@@ -230,7 +233,7 @@ class ConstructionTask:
                              frame)
             return frame, None
         ctx.log.info("slot %d: building info sheet %r, opening its Upgrade", index, info.title)
-        navigation.tap(ctx, info.upgrade_button, f"Upgrade on building info sheet, slot {index}")
+        self._tap(ctx, info.upgrade_button, f"Upgrade on building info sheet, slot {index}")
         frame, screen = self._resolve(ctx, AFTER_INFO_UPGRADE, {Screen.UPGRADE, Screen.GET_MORE})
         if screen in (Screen.UPGRADE, Screen.GET_MORE):
             return frame, screen
@@ -259,7 +262,7 @@ class ConstructionTask:
         duration = info.upgrade_duration
         ctx.log.info("slot %d: upgrading %r%s", index, info.title,
                      f", takes {duration}" if duration else "")
-        navigation.tap(ctx, info.upgrade_button, f"Upgrade, slot {index}")
+        self._tap(ctx, info.upgrade_button, f"Upgrade, slot {index}")
         frame, screen = self._resolve(ctx, AFTER_UPGRADE,
                                       {Screen.GET_MORE, Screen.HOME, Screen.HOME_PANEL_OPEN})
 
@@ -276,7 +279,7 @@ class ConstructionTask:
             if info is None or info.upgrade_button is None:
                 return self._abort_slot(ctx, index, "no Upgrade button after Replenish All", frame)
             duration = duration or info.upgrade_duration
-            navigation.tap(ctx, info.upgrade_button, f"Upgrade again after Replenish All, slot {index}")
+            self._tap(ctx, info.upgrade_button, f"Upgrade again after Replenish All, slot {index}")
             frame, screen = self._resolve(ctx, AFTER_UPGRADE,
                                           {Screen.GET_MORE, Screen.HOME, Screen.HOME_PANEL_OPEN})
             if screen == Screen.GET_MORE:
@@ -304,7 +307,7 @@ class ConstructionTask:
         self._dismissed.add(screen)
         ctx.log.info("slot %d: tutorial hand over the %s, tapping a blank spot to dismiss it",
                      index, screen.name)
-        navigation.tap(ctx, target, f"dismiss tutorial hand on {screen.name}, slot {index}")
+        self._tap(ctx, target, f"dismiss tutorial hand on {screen.name}, slot {index}")
         frame2, screen2 = self._resolve(ctx, AFTER_DISMISS, {screen})
         if screen2 == screen:
             ctx.log.info("slot %d: hand %s", index,
@@ -338,7 +341,7 @@ class ConstructionTask:
             ctx.log.warning("shortfall: no Replenish All button found")
             return False
         ctx.log.info("shortfall: %s have %s need %s", info.resource or "?", info.have, info.need)
-        navigation.tap(ctx, info.replenish_all, f"Replenish All ({info.resource or 'resource'})")
+        self._tap(ctx, info.replenish_all, f"Replenish All ({info.resource or 'resource'})")
         ctx.state.bump("replenish", today)
         frame, screen = self._resolve(ctx, AFTER_REPLENISH, {Screen.UPGRADE, Screen.UNKNOWN})
         if screen == Screen.UNKNOWN:
@@ -352,11 +355,22 @@ class ConstructionTask:
                 ctx.log.warning("shortfall: backpack items did not cover it (have %s need %s)",
                                 getattr(after, "have", None), getattr(after, "need", None))
                 return False
-            navigation.tap(ctx, after.close_x, "close Get More dialog")
+            self._tap(ctx, after.close_x, "close Get More dialog")
             frame, screen = navigation.wait_for(ctx, {Screen.UPGRADE})
         return screen == Screen.UPGRADE
 
     # ------------------------------------------------------------ helpers
+    def _tap(self, ctx: Context, target, reason: str) -> None:
+        """The only tap path of this task: only Upgrade / Replenish All buttons, and never the
+        tech-research or reconnect targets, even if a parser returned them."""
+        if target is not None:
+            if target.kind == "button" and target.name not in ALLOWED_BUTTONS:
+                raise NavigationError(f"refused: construction never taps button {target.name!r} "
+                                      f"({reason})")
+            if target.kind == "nav" and target.name in FORBIDDEN_NAV:
+                raise NavigationError(f"refused: construction never taps {target.name!r} ({reason})")
+        navigation.tap(ctx, target, reason)
+
     def _resolve(self, ctx: Context, expected: set[Screen], definitive: set[Screen]
                  ) -> tuple[Frame, Screen]:
         """wait_for, plus one patient re-check when the settled screen is not a real answer

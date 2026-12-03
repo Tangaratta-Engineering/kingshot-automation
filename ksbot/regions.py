@@ -74,3 +74,26 @@ TRAIN_PROGRESS_BAR: Box = (0, 820, 720, 170)  # "Training  01:27:33" bar + "Trai
 
 # --- World map (bottom-right nav shows "Town" instead of "World") ----------------------
 WORLD_NAV_TOWN: Box = (520, 1175, 200, 105)
+
+# --- Tech Research (Academy tree) -- derived fixtures only (tests/fixtures/derived/tech_*.png) ---
+# Scaled from the user's non-native screenshots: approximate until native captures exist.
+TECH_TITLE_BAND: Box = (0, 0, 720, 90)  # "Tech Research" next to the back arrow
+TECH_TABS_ROW: Box = (0, 85, 720, 70)  # Growth / Economy / Battle tabs (the selected one is cream)
+TECH_TREE_TOP = 165  # the tree card starts below the tabs; nodes cut off above this are not offered
+TECH_TREE_BOTTOM = 1205  # ... and below this (or above the in-progress bar when it shows)
+TECH_BAR_AREA: Box = (0, 1060, 720, 220)  # research-in-progress bar: name, countdown, Help, red "-"
+TECH_BAR_HELP_MIN_X = 400  # the Help button sits right of this x (the red "-" cancel is at the left)
+TECH_POPUP_HEADER: Box = (0, 550, 720, 300)  # "Research Cost" caption of the node popup
+TECH_POPUP_TITLE: Box = (110, 205, 470, 95)  # the node name in the popup's tan title bar (left of the X)
+# Hex geometry relative to the level badge's text box (centre x, top y): the hex body spans
+# 112 px and ends just below the badge; the tap box is its centre.
+TECH_HEX_HALF_W = 48
+TECH_HEX_ABOVE_BADGE = 102
+TECH_HEX_BODY: Box = (-48, -102, 96, 90)  # offsets from (badge cx, badge top)
+TECH_NODE_TAP: Box = (-32, -82, 64, 64)
+# The one fixed swipe: finger drags UP inside the tree card (x between nodes, well above the
+# bottom bar and the bottom nav), which scrolls the tree to show lower nodes.
+TECH_SWIPE_FROM = (250, 1000)
+TECH_SWIPE_TO = (250, 450)
+TECH_SWIPE_JITTER = 18  # +-px applied to each coordinate (still inside the tree card)
+TECH_SWIPE_MS = 450

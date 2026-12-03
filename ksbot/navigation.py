@@ -79,6 +79,18 @@ def tap(ctx: Context, target: Target | None, reason: str) -> None:
     ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE))
 
 
+def swipe(ctx: Context, reason: str) -> None:
+    """The bounded tech-tree drag through the gate (which refuses it anywhere but TECH_TREE)."""
+    if ctx.gate is None:
+        raise NavigationError("no tap gate (observe-only?)")
+    outcome = ctx.gate.swipe(reason=reason)
+    if outcome.refused:
+        raise NavigationError(f"swipe refused: {outcome.refused}")
+    if outcome.simulated:
+        raise DryRunStop(f"dry-run: would swipe ({reason}) next; stopping flow here")
+    ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE))
+
+
 def back(ctx: Context, reason: str) -> None:
     if ctx.gate is None:
         raise NavigationError("no tap gate (observe-only?)")
@@ -120,7 +132,16 @@ def ensure_home(ctx: Context) -> Frame:
                 raise GaveUp(f"{screen.name} will not close, stopping")
             unknown_backs += 1
             back(ctx, f"close {screen.name}")
-        elif screen in (Screen.TRAINING, Screen.TRAINING_IN_PROGRESS):
+        elif screen == Screen.TECH_NODE_POPUP:
+            close_x = screens.find_dialog_close_x(frame)  # never Finish / Research
+            if close_x is not None:
+                tap(ctx, close_x, "close tech node popup")
+            else:
+                if unknown_backs >= MAX_UNKNOWN_BACKS:
+                    raise GaveUp("tech node popup will not close, stopping")
+                unknown_backs += 1
+                back(ctx, "close tech node popup")
+        elif screen in (Screen.TRAINING, Screen.TRAINING_IN_PROGRESS, Screen.TECH_TREE):
             arrow = screens.find_back_arrow(frame)
             done = False
             if arrow is not None:

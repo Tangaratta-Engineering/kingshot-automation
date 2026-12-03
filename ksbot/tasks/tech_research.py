@@ -1,0 +1,351 @@
+"""Tech Research task: keep the Academy's Growth tree researching.
+
+Flow per cycle: open the growth panel and read the Tech Research row (recording a busy row's
+end time). If it is Idle (or Completed: collect through the tick hex and the building at the
+camera first, exactly like troop training): tap its arrow, which moves the camera to the Academy
+and shows the floating Details / Upgrade / Research menu; tap the Research hex; on the Growth tree
+pick the FIRST available node top to bottom (skip MAX, locked and cut-off nodes); tap it; on the
+node popup check the cost (a shortfall, an unreadable cost or a missing teal Research button
+means: close the popup and try the next node; never buy, never gems) and tap the teal Research
+button; read the countdown on the in-progress bar as the end time and tap its teal Help button
+once (if `tap_help`). When nothing is available on screen the task swipes down, at most
+`max_swipes` times, only on the tree, checking by frame difference that the tree moved, then
+gives up with a log line.
+
+Only the button named "Research" (the popup's) and navigation targets are ever tapped. The
+orange Finish (gems), the red "-" cancel button, Speedups and every other button are refused by
+`_tap` even if a buggy parser returned them. Anything unexpected (unknown screen, an unread
+popup) backs out through navigation.ensure_home (bounded Android BACK on unknown screens,
+never a tap).
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from ksbot import navigation, screens
+from ksbot.model import Frame, Target
+from ksbot.navigation import DryRunStop, NavigationError
+from ksbot.screens import Screen
+from ksbot.state import State
+from ksbot.tasks.base import Context, TaskResult
+
+log = logging.getLogger("ksbot.tech_research")
+
+ALLOWED_BUTTONS = frozenset({"Research"})
+ALLOWED_NAV = frozenset({
+    "panel_open_tab", "panel_close_tab", "panel_town_tab", "queue_arrow", "queue_check",
+    "building_at_camera", "menu_research_hex", "tech_node", "research_help", "dialog_close_x",
+    "back_arrow",
+})
+GRACE_SECONDS = 3.0
+
+_AFTER_ARROW = {Screen.BUILDING_MENU, Screen.TECH_TREE, Screen.TECH_NODE_POPUP, Screen.HOME,
+                Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+_AFTER_HEX = {Screen.TECH_TREE, Screen.BUILDING_MENU, Screen.HOME, Screen.UNKNOWN}
+_AFTER_NODE = {Screen.TECH_NODE_POPUP, Screen.TECH_TREE, Screen.UNKNOWN}
+_AFTER_RESEARCH = {Screen.TECH_TREE, Screen.TECH_NODE_POPUP, Screen.HOME, Screen.UNKNOWN}
+
+
+class TechResearchTask:
+    name = "tech_research"
+
+    def __init__(self, config) -> None:
+        self.config = config
+
+    # ------------------------------------------------------------ scheduling
+    def next_due(self, state: State, now: datetime) -> datetime | None:
+        return self._due(state, state.task(self.name).last_run, now)
+
+    def _due(self, state: State, last_run: datetime | None, now: datetime) -> datetime | None:
+        if last_run is None:
+            return now  # never ran: look at the row; an observed end time says nothing about idle
+        candidates = []
+        if state.research_end is not None:
+            candidates.append(state.research_end)
+        if state.research_idle:
+            fallback = timedelta(minutes=self.config.scheduling.fallback_recheck_minutes)
+            candidates.append(last_run + fallback)  # idle but could not start: slow retry
+        return min(candidates) if candidates else None
+
+    # ------------------------------------------------------------ run
+    def run(self, ctx: Context) -> TaskResult:
+        try:
+            return self._run(ctx)
+        except DryRunStop as e:
+            return TaskResult("dry_run_stopped", None, str(e))
+        except NavigationError as e:
+            ctx.log.warning("tech research aborted: %s", e)
+            self._save_shot(ctx, "tech-aborted")
+            if not isinstance(e, navigation.GaveUp):
+                try:
+                    navigation.ensure_home(ctx)
+                except (NavigationError, DryRunStop) as e2:
+                    ctx.log.warning("tech research: could not get back home: %s", e2)
+            return TaskResult("aborted", None, str(e))
+
+    def _run(self, ctx: Context) -> TaskResult:
+        frame = navigation.open_building_panel(ctx)
+        row = screens.parse_tech_row(frame)
+        if row is None:
+            self._save_shot(ctx, "tech-no-row")
+            self._close(ctx)
+            return TaskResult("failed", None, "no Tech Research row read (screenshot saved)")
+        self._record(ctx, row)
+        if row.state == "busy":
+            self._close(ctx)
+            return TaskResult("ok", self._due(ctx.state, ctx.now(), ctx.now()), "research already running")
+        if row.state not in ("idle", "completed"):
+            self._close(ctx)
+            return TaskResult("skipped", None, f"Tech Research row is {row.state}; not touching it")
+
+        if row.state == "completed" and row.check is not None:
+            row = self._collect(ctx, row)
+            if row is None:
+                return TaskResult("aborted", None, "could not collect the finished research")
+        started = self._start(ctx, row)
+        ctx.state.research_idle = not started
+        self._close(ctx)
+        done = ctx.now()
+        return TaskResult("ok" if started else "skipped", self._due(ctx.state, done, done),
+                          "research started" if started else "no research started")
+
+    # ------------------------------------------------------------ panel
+    def _record(self, ctx: Context, row) -> None:
+        st, now = ctx.state, ctx.now()
+        if row.state == "busy":
+            if row.remaining is not None:
+                st.research_end = now + row.remaining
+                ctx.log.info("tech research busy, ends %s", st.research_end.strftime("%H:%M:%S"))
+            else:
+                ctx.log.info("tech research busy, timer not read")
+            st.research_idle = False
+        elif row.state in ("idle", "completed"):
+            st.research_end = None
+            ctx.log.info("tech research %s (%s)", row.state, row.label)
+        else:
+            ctx.log.info("tech research in an unknown state (%s); not touching it", row.label)
+
+    def _close(self, ctx: Context) -> None:
+        try:
+            navigation.ensure_home(ctx)
+        except DryRunStop as e:
+            ctx.log.info("%s", e)  # reading finished; only the closing tap was simulated
+
+    # ------------------------------------------------------------ completed row
+    def _collect(self, ctx: Context, row):
+        """Tick hex -> (city view: tap the building at the camera once) -> re-read the panel.
+        Returns the fresh Idle row, or None when it is not Idle after collecting."""
+        self._tap(ctx, row.check, "collect completed research")
+        frame, screen = self._resolve(ctx, _AFTER_ARROW, {Screen.HOME_PANEL_OPEN, Screen.BUILDING_MENU,
+                                                          Screen.TECH_TREE})
+        if screen == Screen.HOME:  # camera moved to the Academy: a bubble may float over it
+            frame, screen = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+            target = screens.parse_building_at_camera(frame, after_tap=True) \
+                if screen == Screen.HOME else None
+            if target is not None:
+                ctx.log.info("tech research: city view after the tick; tapping the building once")
+                self._tap(ctx, target, "collect research by tapping the building")
+                self._resolve(ctx, _AFTER_ARROW, {Screen.HOME_PANEL_OPEN, Screen.BUILDING_MENU,
+                                                  Screen.TECH_TREE})
+        navigation.ensure_home(ctx)
+        frame = navigation.open_building_panel(ctx)
+        again = screens.parse_tech_row(frame)
+        if again is not None:
+            self._record(ctx, again)
+        if again is None or again.state != "idle" or again.arrow is None:
+            ctx.log.warning("tech research: row is not Idle after collecting (%s); not tapping again",
+                            getattr(again, "state", "no row"))
+            self._close(ctx)
+            return None
+        return again
+
+    # ------------------------------------------------------------ start a research
+    def _start(self, ctx: Context, row) -> bool:
+        """arrow -> Academy menu -> Research hex -> tree -> node -> popup -> Research. True when
+        the research was started (end time recorded)."""
+        if row.arrow is None:
+            ctx.log.warning("tech research: no arrow found; skipping")
+            return False
+        self._tap(ctx, row.arrow, "queue arrow, tech research")
+        frame, screen = self._resolve(ctx, _AFTER_ARROW, {Screen.BUILDING_MENU, Screen.TECH_TREE})
+        if screen == Screen.HOME:  # no menu: a bubble may float over the Academy, tap it once
+            frame, screen = navigation.screenshot_and_identify(ctx)
+            target = screens.parse_building_at_camera(frame, after_tap=True) \
+                if screen == Screen.HOME else None
+            if target is not None:
+                ctx.log.info("tech research: city view after the arrow; tapping the building once")
+                self._tap(ctx, target, "tap the Academy at the camera")
+                frame, screen = self._resolve(ctx, _AFTER_ARROW, {Screen.BUILDING_MENU, Screen.TECH_TREE})
+        if screen == Screen.BUILDING_MENU:
+            hexagon = screens.parse_research_hex(frame)
+            if hexagon is None:
+                return self._abort(ctx, "Academy menu without a usable Research hex")
+            ctx.log.info("tech research: Academy menu, tapping its Research hex")
+            self._tap(ctx, hexagon, "Research hex on the Academy menu")
+            frame, screen = self._resolve(ctx, _AFTER_HEX, {Screen.TECH_TREE})
+        if screen != Screen.TECH_TREE:
+            return self._abort(ctx, f"expected the Tech Research tree, saw {screen.name}; "
+                               "not touching anything unrecognised")
+        return self._research_from_tree(ctx, frame)
+
+    def _research_from_tree(self, ctx: Context, frame: Frame) -> bool:
+        cfg = self.config.tasks.tech_research
+        tried: set = set()
+        swipes = 0
+        while True:
+            nodes = screens.find_tech_nodes(frame)
+            states = [n.state for n in nodes]
+            ctx.log.info("tech tree: %d node(s) %s", len(nodes), states)
+            cand = next((n for n in nodes if n.state == "available" and n.target is not None
+                         and (n.name, n.level) not in tried), None)
+            if cand is not None:
+                tried.add((cand.name, cand.level))
+                ctx.log.info("tech tree: trying %r (%s/%s)", cand.name, cand.level, cand.max_level)
+                outcome = self._try_node(ctx, cand)
+                if outcome == "started":
+                    return True
+                if outcome == "abort":
+                    return False
+                frame, screen = navigation.screenshot_and_identify(ctx)  # back on the tree
+                if screen != Screen.TECH_TREE:
+                    return self._abort(ctx, f"expected the tree after closing the popup, saw "
+                                       f"{screen.name}")
+                continue
+            if swipes >= cfg.max_swipes:
+                ctx.log.info("tech research: no research available (%d node(s) seen, %d swipe(s) "
+                             "used)", len(nodes), swipes)
+                return False
+            swipes += 1
+            before = frame
+            ctx.log.info("tech tree: nothing available on screen; swiping down (%d/%d)", swipes,
+                         cfg.max_swipes)
+            navigation.swipe(ctx, f"scroll the tech tree, {swipes}/{cfg.max_swipes}")
+            frame, screen = navigation.screenshot_and_identify(ctx)
+            if screen != Screen.TECH_TREE:
+                return self._abort(ctx, f"expected the tree after a swipe, saw {screen.name}")
+            if not screens.tree_moved(before, frame):
+                ctx.log.info("tech research: the tree did not move after the swipe; giving up "
+                             "(no research available)")
+                return False
+
+    def _try_node(self, ctx: Context, node) -> str:
+        """Tap a node, judge its popup. "started" | "skipped" (popup closed, tree again) |
+        "abort" (backed out)."""
+        try:
+            self._tap(ctx, node.target, f"tech node {node.name!r}")
+        except NavigationError as e:
+            if "refused" in str(e):  # e.g. the gem guard on an icon: the tap never happened
+                ctx.log.info("tech tree: node %r not tappable (%s); trying the next", node.name, e)
+                return "skipped"
+            raise
+        frame, screen = self._resolve(ctx, _AFTER_NODE, {Screen.TECH_NODE_POPUP, Screen.TECH_TREE})
+        if screen == Screen.TECH_TREE:
+            ctx.log.info("tech tree: node %r opened no popup; trying the next", node.name)
+            return "skipped"
+        if screen != Screen.TECH_NODE_POPUP:
+            self._abort(ctx, f"unexpected screen {screen.name} after tapping a node")
+            return "abort"
+        popup = screens.parse_tech_popup(frame)
+        problem = self._popup_problem(popup)
+        if problem:
+            ctx.log.info("tech tree: %r skipped: %s", node.name, problem)
+            self._close_popup(ctx, popup)
+            return "skipped"
+        ctx.log.info("tech tree: researching %r, takes %s", popup.title, popup.duration)
+        self._tap(ctx, popup.research_button, f"Research, {popup.title}")
+        frame, screen = self._resolve(ctx, _AFTER_RESEARCH, {Screen.TECH_TREE})
+        if screen == Screen.TECH_NODE_POPUP:
+            self._abort(ctx, "Research was tapped but the popup is still open; not tapping again")
+            return "abort"
+        if screen != Screen.TECH_TREE:
+            self._abort(ctx, f"unexpected screen {screen.name} after Research")
+            return "abort"
+        bar = screens.parse_research_bar(frame)
+        remaining = getattr(bar, "remaining", None) or popup.duration
+        ctx.state.research_end = ctx.now() + remaining if remaining is not None else None
+        ctx.log.info("tech research started, ends %s",
+                     ctx.state.research_end.strftime("%H:%M:%S") if remaining is not None
+                     else "(time not read)")
+        if self.config.tasks.tech_research.tap_help:
+            help_btn = getattr(bar, "help_button", None)
+            if help_btn is None:
+                ctx.log.info("tech research: no Help button read on the bar; not tapping")
+            else:
+                try:
+                    self._tap(ctx, help_btn, "Help on the research bar (once)")
+                except NavigationError as e:
+                    if "refused" not in str(e):
+                        raise
+                    ctx.log.info("tech research: Help not tapped (%s); the research is running", e)
+        return "started"
+
+    @staticmethod
+    def _popup_problem(popup) -> str | None:
+        if popup is None:
+            return "popup not parsed"
+        if popup.shortfall:
+            return "resource shortfall (not buying)"
+        if not popup.costs:
+            return "no resource costs read (unreadable is unsafe)"
+        if popup.research_button is None:
+            return "no teal Research button"
+        return None
+
+    def _close_popup(self, ctx: Context, popup) -> None:
+        """Close the node popup with its X (or BACK when there is none), via ensure_home's rules
+        but stopping as soon as the tree shows."""
+        x = getattr(popup, "close_x", None)
+        if x is not None:
+            self._tap(ctx, x, "close tech node popup")
+        else:
+            navigation.back(ctx, "close tech node popup")
+        self._resolve(ctx, {Screen.TECH_TREE, Screen.TECH_NODE_POPUP, Screen.UNKNOWN},
+                      {Screen.TECH_TREE})
+
+    def _abort(self, ctx: Context, why: str) -> bool:
+        ctx.log.warning("tech research aborted: %s", why)
+        self._save_shot(ctx, "tech-abort")
+        navigation.ensure_home(ctx)
+        return False
+
+    # ------------------------------------------------------------ helpers
+    def _tap(self, ctx: Context, target: Target | None, reason: str) -> None:
+        """The only tap path of this task. Buttons other than Research never get through."""
+        if target is not None:
+            if target.kind == "button":
+                if target.name not in ALLOWED_BUTTONS:
+                    raise NavigationError(f"refused: tech research never taps button "
+                                          f"{target.name!r} ({reason})")
+            elif target.kind == "nav":
+                if target.name not in ALLOWED_NAV:
+                    raise NavigationError(f"refused: tech research never taps {target.name!r} "
+                                          f"({reason})")
+            else:
+                raise NavigationError(f"refused: unknown target kind {target.kind!r} ({reason})")
+        navigation.tap(ctx, target, reason)
+
+    def _resolve(self, ctx: Context, expected: set, definitive: set) -> tuple[Frame, Screen]:
+        """wait_for, plus one patient re-check when the settled screen is not a real answer yet."""
+        frame, screen = navigation.wait_for(ctx, expected)
+        if screen not in definitive:
+            ctx.sleep(GRACE_SECONDS)
+            frame2, screen2 = navigation.screenshot_and_identify(ctx)
+            if screen2 in definitive:
+                return frame2, screen2
+        return frame, screen
+
+    def _save_shot(self, ctx: Context, tag: str) -> None:
+        try:
+            import cv2
+
+            frame = getattr(ctx.device, "last_frame", None)
+            if frame is None:
+                return
+            d = self.config.shots_dir
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{ctx.now().strftime('%Y%m%d-%H%M%S')}-{tag}.png"
+            cv2.imwrite(str(path), frame.image)
+            ctx.log.info("saved screenshot %s", path)
+        except Exception:  # noqa: BLE001 - best effort
+            ctx.log.debug("could not save screenshot", exc_info=True)

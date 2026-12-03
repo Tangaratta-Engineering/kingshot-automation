@@ -36,6 +36,8 @@ class State:
     queue_idle: list[str] = field(default_factory=list)  # queues last seen idle but unfilled
     training_end: dict[str, datetime] = field(default_factory=dict)  # troop type -> training end
     training_idle: list[str] = field(default_factory=list)  # types last seen idle but unfilled
+    research_end: datetime | None = None  # Tech Research row countdown / chosen research end
+    research_idle: bool = False  # Tech Research last seen idle but not started
     auto_join_expiry: datetime | None = None
     tasks: dict[str, TaskRecord] = field(default_factory=dict)
     counters: dict[str, dict[str, int]] = field(default_factory=dict)  # "YYYY-MM-DD" -> name -> n
@@ -72,6 +74,8 @@ class State:
             "queue_idle": list(self.queue_idle),
             "training_end": {k: _iso(v) for k, v in self.training_end.items()},
             "training_idle": list(self.training_idle),
+            "research_end": _iso(self.research_end),
+            "research_idle": self.research_idle,
             "auto_join_expiry": _iso(self.auto_join_expiry),
             "tasks": {
                 n: {
@@ -97,6 +101,8 @@ class State:
         s.queue_idle = [str(k) for k in (d.get("queue_idle") or [])]
         s.training_end = {str(k): _dt(v) for k, v in (d.get("training_end") or {}).items() if v}
         s.training_idle = [str(k) for k in (d.get("training_idle") or [])]
+        s.research_end = _dt(d.get("research_end"))
+        s.research_idle = bool(d.get("research_idle", False))
         s.auto_join_expiry = _dt(d.get("auto_join_expiry"))
         for n, t in (d.get("tasks") or {}).items():
             s.tasks[n] = TaskRecord(

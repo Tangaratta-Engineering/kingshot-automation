@@ -156,9 +156,21 @@ class TroopTrainingConfig:
 
 
 @dataclass
+class TechResearchConfig:
+    enabled: bool = False  # NOT verified live yet: stays off until a watched live run succeeds
+    max_swipes: int = 4  # bounded downward drags per attempt when no node is available on screen
+    tap_help: bool = True  # tap the teal Help button once after a research starts
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.max_swipes <= 8:
+            raise ConfigError("tasks.tech_research.max_swipes must be between 0 and 8")
+
+
+@dataclass
 class TasksConfig:
     construction: ConstructionConfig = field(default_factory=ConstructionConfig)
     troop_training: TroopTrainingConfig = field(default_factory=TroopTrainingConfig)
+    tech_research: TechResearchConfig = field(default_factory=TechResearchConfig)
     auto_join: AutoJoinConfig = field(default_factory=AutoJoinConfig)
 
 
@@ -222,7 +234,7 @@ def config_from_dict(raw: Any, root: Path | None = None) -> Config:
     tasks_raw = raw.get("tasks") or {}
     if not isinstance(tasks_raw, dict):
         raise ConfigError("tasks: expected a mapping")
-    unknown = sorted(set(tasks_raw) - {"construction", "troop_training", "auto_join"})
+    unknown = sorted(set(tasks_raw) - {"construction", "troop_training", "tech_research", "auto_join"})
     if unknown:
         raise ConfigError(f"tasks: unknown key(s) {', '.join(unknown)}")
     cfg = Config(
@@ -234,6 +246,8 @@ def config_from_dict(raw: Any, root: Path | None = None) -> Config:
             construction=_section(ConstructionConfig, tasks_raw.get("construction"), "tasks.construction"),
             troop_training=_section(TroopTrainingConfig, tasks_raw.get("troop_training"),
                                     "tasks.troop_training"),
+            tech_research=_section(TechResearchConfig, tasks_raw.get("tech_research"),
+                                   "tasks.tech_research"),
             auto_join=_section(AutoJoinConfig, tasks_raw.get("auto_join"), "tasks.auto_join"),
         ),
         reconnect=_section(ReconnectConfig, raw.get("reconnect"), "reconnect"),

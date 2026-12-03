@@ -373,6 +373,7 @@ class Runner:
                     self.log.info("observe: queue %s state unknown (%s); leaving as is", idx,
                                   getattr(row, "label", ""))
             self._observe_troops(frame, now)
+            self._observe_tech(frame, now)
         elif name == "AUTO_JOIN":
             res = self.screens.parse_auto_join(frame)
             remaining = getattr(res, "remaining", None)
@@ -407,6 +408,25 @@ class Runner:
             elif row_state in ("idle", "completed"):
                 st.training_end.pop(troop, None)
                 self.log.info("observe: %s training %s", troop, row_state)
+
+    def _observe_tech(self, frame, now: datetime) -> None:
+        parse = getattr(self.screens, "parse_tech_row", None)
+        if parse is None:
+            return
+        row = parse(frame)
+        if row is None:
+            return
+        st = self.state
+        row_state = getattr(row, "state", "unknown")
+        remaining = getattr(row, "remaining", None)
+        if row_state == "busy" and remaining is not None:
+            st.research_end = now + remaining
+            self.log.info("observe: tech research ends %s", st.research_end.strftime("%H:%M:%S"))
+        elif row_state == "busy":
+            self.log.info("observe: tech research busy, timer not read")
+        elif row_state in ("idle", "completed"):
+            st.research_end = None
+            self.log.info("observe: tech research %s", row_state)
 
     # ------------------------------------------------------------ main loop
     def _sleep_until(self, wake: Wake) -> bool:

@@ -50,6 +50,8 @@ class Screen(Enum):
     TRAINING = "training"  # troop training screen with a Train button
     TRAINING_IN_PROGRESS = "training_in_progress"  # same screen, "Training" bar + Speedups
     WORLD_MAP = "world_map"  # world map: bottom-right nav shows "Town" (not "World")
+    TECH_TREE = "tech_tree"  # Academy Tech Research, Growth tab selected (with or without the bar)
+    TECH_NODE_POPUP = "tech_node_popup"  # a node's popup: Research Cost, Finish, Research
     DISCONNECTED = "disconnected"
     UNKNOWN = "unknown"
 
@@ -296,8 +298,8 @@ def _upgrade_menu_labels(tokens: list[OcrToken]):
     return None
 
 
-def _training_costs(tokens: list[OcrToken]) -> list[OcrToken]:
-    return find_text(tokens, _COST_TOKEN, R.TRAIN_COSTS)
+def _training_costs(tokens: list[OcrToken], region: Box = R.TRAIN_COSTS) -> list[OcrToken]:
+    return find_text(tokens, _COST_TOKEN, region)
 
 
 def _training_progress(tokens: list[OcrToken]) -> tuple[OcrToken | None, timedelta | None]:
@@ -332,6 +334,11 @@ def identify(frame: Frame) -> Screen:
 
     if _has(tokens, r"^getmore$") and (_has(tokens, r"replenishall") or _has(tokens, r"^use$")):
         return Screen.GET_MORE
+
+    if _tech_popup_anchor(tokens) is not None:
+        return Screen.TECH_NODE_POPUP
+    if _tech_tree_anchor(frame.image, tokens):
+        return Screen.TECH_TREE
 
     if _has(tokens, r"^requirements$") and (
         _has(tokens, r"^upgrade") and not all(
@@ -1093,9 +1100,10 @@ def _red_text(image: np.ndarray, box: Box) -> bool:
     return int(red.sum()) >= 15
 
 
-def _parse_costs(frame: Frame, tokens: list[OcrToken]) -> tuple[list[Requirement], bool]:
+def _parse_costs(frame: Frame, tokens: list[OcrToken], region: Box = R.TRAIN_COSTS
+                 ) -> tuple[list[Requirement], bool]:
     costs, short = [], False
-    for t in sorted(_training_costs(tokens), key=lambda t: (t.center[1] // 30, t.box[0])):
+    for t in sorted(_training_costs(tokens, region), key=lambda t: (t.center[1] // 30, t.box[0])):
         a, b = t.text.replace(" ", "").split("/", 1)
         have, need = parse_amount(a), parse_amount(b)
         ok = have is not None and need is not None and have >= need
@@ -1105,7 +1113,7 @@ def _parse_costs(frame: Frame, tokens: list[OcrToken]) -> tuple[list[Requirement
     # OCR may split or garble a red cost ("1.2K/26,40O"): any digit token with red text in the
     # cost area also counts, whether or not it parsed as have/need.
     if not short:
-        short = any(_red_text(frame.image, t.box) for t in find_text(tokens, r"\d", R.TRAIN_COSTS))
+        short = any(_red_text(frame.image, t.box) for t in find_text(tokens, r"\d", region))
     return costs, short
 
 
@@ -1258,3 +1266,268 @@ def parse_training_in_progress(frame: Frame) -> TrainingProgress | None:
     detail = detail_tok.text if detail_tok else ""
     return TrainingProgress(title, _troop_of(title or detail), remaining, detail,
                             find_back_arrow(frame))
+
+
+# ------------------------------------------------------------ Tech Research (Academy tree)
+#
+# Written from the user's non-native screenshots (tests/fixtures/derived/tech_*.png): the
+# geometry is approximate until native captures exist. Targets here are only produced for the
+# tech_research task. Never produced: the orange Finish (gem) button, the red "-" cancel button
+# of the in-progress bar, the tree's list icon, other tabs.
+
+_TECH_BADGE = re.compile(r"^(?:m[a4]x|(\d{1,2})/(\d{1,2}))$", re.IGNORECASE)
+
+
+def _growth_tab_selected(image: np.ndarray, tokens: list[OcrToken]) -> bool:
+    """The selected tab is cream (low saturation, bright); the others are tan (S ~100)."""
+    tab = _first(tokens, r"^growth$", R.TECH_TABS_ROW)
+    if tab is None:
+        return False
+    px, py = tab.box[0] - 24, tab.center[1] - 4
+    if px < 0 or py < 0:
+        return False
+    hsv = cv2.cvtColor(image[py:py + 8, px:px + 16], cv2.COLOR_BGR2HSV)
+    return float(np.median(hsv[..., 1])) < 50 and float(np.median(hsv[..., 2])) > 220
+
+
+def _tech_tree_anchor(image: np.ndarray, tokens: list[OcrToken]) -> bool:
+    """Title "Tech Research" in the header band, at least Growth + one other tab label, and the
+    Growth tab selected (other trees are out of scope and read as UNKNOWN)."""
+    if not _has(tokens, r"^techresearch$", R.TECH_TITLE_BAND):
+        return False
+    tabs = {t.compact for t in find_text(tokens, r"^(growth|economy|battle)$", R.TECH_TABS_ROW)}
+    return "growth" in tabs and len(tabs) >= 2 and _growth_tab_selected(image, tokens)
+
+
+def _tech_popup_anchor(tokens: list[OcrToken]) -> OcrToken | None:
+    """The "Research Cost" caption, plus a "Level:" line or one of the two buttons."""
+    cost = _first(tokens, r"^researchcos", R.TECH_POPUP_HEADER)
+    if cost is None:
+        return None
+    if _has(tokens, r"^level") or _has(tokens, r"^finish") or _has(tokens, r"^research$"):
+        return cost
+    return None
+
+
+@dataclass(frozen=True)
+class TechNode:
+    name: str  # first line of the caption under the badge ("" if unread)
+    level: int | None  # n of "n/m"; None for MAX
+    max_level: int | None
+    state: str  # "max" | "locked" | "available" | "partial" (cut off by the tabs / bottom bar)
+    box: Box  # hex body
+    target: Target | None  # nav "tech_node"; ONLY for state "available"
+
+
+def _tech_bar_visible(tokens: list[OcrToken]) -> bool:
+    return _has(tokens, r"^help$", R.TECH_BAR_AREA)
+
+
+def find_tech_nodes(frame: Frame) -> list[TechNode]:
+    """Hex nodes of the Growth tree, top to bottom then left to right. The level badge (MAX or
+    n/m) is the OCR anchor; the hex body sits above it. A node is "locked" when its hex has no
+    teal fill (greyed out), "max" when the badge says MAX (or n >= m), "partial" when the hex is
+    cut off by the tab row or the bottom bar. Only "available" nodes carry a tap target."""
+    tokens = ocr(frame.image)
+    if not _tech_tree_anchor(frame.image, tokens):
+        return []
+    limit = R.TECH_BAR_AREA[1] if _tech_bar_visible(tokens) else R.TECH_TREE_BOTTOM
+    hsv = cv2.cvtColor(frame.image, cv2.COLOR_BGR2HSV)
+    nodes: list[tuple[tuple[int, int], TechNode]] = []
+    for badge in tokens:
+        m = _TECH_BADGE.match(badge.compact)
+        if not m or badge.box[2] > 90 or badge.box[3] > 40 or not (
+                R.TECH_TREE_TOP <= badge.center[1] <= R.TECH_BAR_AREA[1] + R.TECH_BAR_AREA[3]):
+            continue
+        cx, top = badge.center[0], badge.box[1]
+        hx, hy, hw, hh = (cx + R.TECH_HEX_BODY[0], top + R.TECH_HEX_BODY[1], R.TECH_HEX_BODY[2],
+                          R.TECH_HEX_BODY[3])
+        names = [t for t in tokens if top + 20 <= t.center[1] <= top + 55
+                 and abs(t.center[0] - cx) <= 110 and re.search(r"[a-z]{3}", t.text, re.IGNORECASE)]
+        name = min(names, key=lambda t: (t.center[1], abs(t.center[0] - cx))).text if names else ""
+        level = max_level = None
+        if m.group(1) is not None:
+            level, max_level = int(m.group(1)), int(m.group(2))
+        box = (hx, hy, hw, hh)
+        if level is None or level >= max_level:
+            state = "max"
+        elif hx < 0 or hx + hw > 720 or hy < R.TECH_TREE_TOP or hy + hh > limit:
+            state = "partial"
+        else:
+            patch = hsv[hy:hy + hh, hx:hx + hw]
+            teal = ((patch[..., 0] >= 80) & (patch[..., 0] <= 100) & (patch[..., 1] > 40)
+                    & (patch[..., 2] > 100))
+            state = "available" if float(teal.mean()) >= 0.10 else "locked"
+        target = None
+        if state == "available":
+            tx, ty, tw, th = R.TECH_NODE_TAP
+            target = Target("nav", "tech_node", (cx + tx, top + ty, tw, th), frame.id,
+                            (badge.text,), float(badge.score))
+        nodes.append(((top // 40, cx), TechNode(name, level, max_level, state, box, target)))
+    return [n for _, n in sorted(nodes, key=lambda p: p[0])]
+
+
+@dataclass(frozen=True)
+class ResearchBar:
+    name: str
+    remaining: timedelta | None  # the countdown on the bar
+    help_button: Target | None  # nav "research_help" (teal); NEVER the red "-" cancel button
+
+
+def parse_research_bar(frame: Frame) -> ResearchBar | None:
+    """The bottom bar of the tree while a research runs: node name, countdown and the teal Help
+    button. The Help target is the teal button body right of x=400 only, so the red cancel
+    button on the left can never be returned; it is refused if Finish/Stop/Speedup/gem text or
+    gem-blue pixels touch it."""
+    tokens = ocr(frame.image)
+    if not _tech_tree_anchor(frame.image, tokens):
+        return None
+    area = R.TECH_BAR_AREA
+    remaining, clock = None, None
+    for t in find_text(tokens, r"\d", area):
+        d = parse_duration(t.text)
+        if d is not None:
+            remaining, clock = d, t
+            break
+    help_tok = next(iter(find_text(tokens, r"^help$", area)), None)
+    if help_tok is None and remaining is None:
+        return None
+    name = ""
+    if clock is not None:
+        names = [t for t in find_text(tokens, r"[a-z]{4}", area) if 140 <= t.center[0] <= 560
+                 and t.center[1] < clock.center[1] - 5]
+        if names:
+            name = max(names, key=lambda t: t.center[1]).text
+    button = None
+    if help_tok is not None and help_tok.center[0] >= R.TECH_BAR_HELP_MIN_X:
+        body = button_body(frame.image, help_tok.box)
+        x, y, w, h = body
+        seen = tokens_in_box(tokens, body)
+        if (x >= R.TECH_BAR_HELP_MIN_X and 70 <= w <= 260 and 28 <= h <= 90
+                and x + w <= 720 and y + h <= 1280
+                and _teal_fraction(frame.image, body) >= 0.35
+                and not any(_TRAIN_DENY.search(t.text) for t in seen)
+                and gem_blue_pixels(frame.image, body, margin=0) < GEM_MIN_PIXELS):
+            button = Target("nav", "research_help", tuple(int(v) for v in body), frame.id,
+                            ("Help",), float(help_tok.score))
+    return ResearchBar(name, remaining, button)
+
+
+@dataclass(frozen=True)
+class TechPopup:
+    title: str
+    costs: list[Requirement]  # food / wood / stone / iron / gold as have/need (name "")
+    shortfall: bool  # any cost short or shown in red
+    research_button: Target | None  # kind "button", name "Research"; never Finish
+    duration: timedelta | None  # the clock time on the Research button
+    finish_seen: bool  # informational only: Finish (gems) is never returned
+    close_x: Target | None
+
+
+_RESEARCH_FRAGMENT = re.compile(r"^re(s(e(a(r(c(h)?)?)?)?)?)?$", re.IGNORECASE)
+
+
+def parse_tech_popup(frame: Frame) -> TechPopup | None:
+    """Parse a node popup. The Research button is the teal body bearing the label "Research",
+    or (label hidden by the tutorial hand) found by colour to the right of the orange Finish
+    button with the clock/time as evidence; it is None when no teal button is visible (greyed
+    out, locked) or Finish/gem text or gem-blue pixels touch it."""
+    tokens = ocr(frame.image)
+    hdr = _tech_popup_anchor(tokens)
+    if hdr is None:
+        return None
+    title_toks = [t for t in tokens if R.TECH_POPUP_TITLE[1] <= t.center[1]
+                  < R.TECH_POPUP_TITLE[1] + R.TECH_POPUP_TITLE[3] and t.center[0] > R.TECH_POPUP_TITLE[0]
+                  and t.center[0] < R.TECH_POPUP_TITLE[0] + R.TECH_POPUP_TITLE[2]
+                  and re.search(r"[a-z]{3}", t.text, re.IGNORECASE)]
+    if title_toks:
+        title = max(title_toks, key=lambda t: t.box[2] * t.box[3]).text
+    else:
+        found = [t for t in ocr_crop(frame.image, R.TECH_POPUP_TITLE) if t.box[2] * t.box[3] > 300]
+        title = max(found, key=lambda t: t.box[2] * t.box[3]).text if found else ""
+    cost_region = (40, hdr.center[1] + 10, 640, 230)
+    costs, shortfall = _parse_costs(frame, tokens, cost_region)
+
+    below = (0, hdr.center[1] + 120, 720, 1280 - hdr.center[1] - 120)
+    finish = _first(tokens, r"^finish", below)
+    original = _first(tokens, r"^original", below)
+    button = None
+    seed = next((t for t in find_text(tokens, r"^research$", below) if t.center[0] >= 330), None)
+    if seed is not None:
+        button = _button_target(frame, tokens, seed, "Research")
+        if button is not None and (any(_TRAIN_DENY.search(t) for t in button.texts)
+                                   or _teal_fraction(frame.image, button.box) < 0.35):
+            button = None
+    else:
+        anchor_y = (finish.center[1] if finish else
+                    original.center[1] + 68 if original else None)
+        if anchor_y is not None and 100 <= anchor_y <= 1200:
+            button = _teal_by_colour(frame, tokens, "Research", _RESEARCH_FRAGMENT,
+                                     (0, anchor_y - 60, 720, 170))
+    duration = None
+    if button is not None:
+        for text in button.texts:
+            duration = parse_duration(text)
+            if duration is not None:
+                break
+    return TechPopup(title, costs, shortfall, button, duration, finish is not None,
+                     find_dialog_close_x(frame))
+
+
+def parse_research_hex(frame: Frame) -> Target | None:
+    """The 'Research' hex of the Academy's floating Details / Upgrade / Research menu, for the
+    tech_research task only (nav "menu_research_hex"). Same rules as parse_upgrade_hex: the box is
+    the hex body above the OCR label "Research" (the hand may hide the hex, never its label),
+    the Details + Upgrade labels must be on the same menu, Research must be the right-most of
+    them, and the box is refused if it touches another label or hex or leaves the screen."""
+    tokens = ocr(frame.image)
+    pair = _upgrade_menu_labels(tokens)
+    if pair is None:
+        return None
+    det, up = pair
+    for res in find_text(tokens, r"^research$", R.BUILDING_MENU_AREA):
+        if abs(res.center[1] - up.center[1]) > 60 or res.center[0] - up.center[0] < 60:
+            continue
+        box = _hex_zone(res, MENU_HEX)
+        x, y, w, h = box
+        if x < 0 or y < 0 or x + w > 720 or y + h > 1280 or boxes_overlap(box, res.box):
+            return None
+        for o in find_text(tokens, r"^[a-z]{3,12}$", R.BUILDING_MENU_AREA):
+            if o is res or abs(o.center[1] - res.center[1]) > 70:
+                continue
+            if boxes_overlap(box, o.box) or boxes_overlap(box, _hex_zone(o, 90)):
+                return None
+        return Target("nav", "menu_research_hex", tuple(int(v) for v in box), frame.id,
+                      (res.text,), float(res.score))
+    return None
+
+
+def tree_moved(before: Frame, after: Frame, min_diff: float = 4.0) -> bool:
+    """True when the tree card scrolled between two frames (mean absolute grey difference of the
+    card area); used to verify a swipe did something. Pure pixels, no OCR."""
+    x, y, w, h = 0, R.TECH_TREE_TOP, 720, R.TECH_BAR_AREA[1] - R.TECH_TREE_TOP
+    a = cv2.cvtColor(before.image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    b = cv2.cvtColor(after.image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    return float(cv2.absdiff(a, b).mean()) >= min_diff
+
+
+@dataclass(frozen=True)
+class TechRow:
+    state: str  # "idle" | "completed" | "busy" | "unknown"
+    label: str
+    remaining: timedelta | None
+    arrow: Target | None  # nav "queue_arrow"
+    check: Target | None  # Completed rows only: nav "queue_check"
+
+
+TECH_RESEARCH = (r"techresearch$", ())
+
+
+def parse_tech_row(frame: Frame) -> TechRow | None:
+    """The single row of the growth panel's Tech Research group (None if the group is absent)."""
+    rows = parse_section(frame, TECH_RESEARCH)
+    if not rows:
+        return None
+    r = rows[0]
+    check = _find_check_hex(frame, ocr(frame.image), r) if r.state == "completed" else None
+    return TechRow(r.state, r.label, r.remaining, r.arrow, check)

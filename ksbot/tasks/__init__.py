@@ -12,6 +12,7 @@ log = logging.getLogger("ksbot.tasks")
 _TASKS = (
     ("construction", "ksbot.tasks.construction", "ConstructionTask"),
     ("troop_training", "ksbot.tasks.troop_training", "TroopTrainingTask"),
+    ("tech_research", "ksbot.tasks.tech_research", "TechResearchTask"),
     ("auto_join", "ksbot.tasks.auto_join", "AutoJoinTask"),
 )
 

@@ -32,6 +32,10 @@ tasks:
     cavalry: true
     archer: true
     max_attempts_per_type: 1       # tries per idle type per cycle; a retry re-reads the panel
+  tech_research:
+    enabled: false                 # NOT verified live: leave off until a watched live run succeeds
+    max_swipes: 4                  # bounded downward swipes on the tech tree when nothing is available on screen (0-8)
+    tap_help: true                 # tap the teal Help button once after a research starts
   auto_join:
     enabled: true
     rearm_threshold_minutes: 60

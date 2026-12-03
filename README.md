@@ -4,6 +4,7 @@ Screen-driven helper for Kingshot running in BlueStacks (720x1280). It does two 
 
 - **Construction**: keeps the building queues busy. It reads queue end times, sleeps until the earliest one, then queues the next upgrade (using backpack "Replenish All" on a resource shortfall).
 - **Troop training** (off by default, `tasks.troop_training.enabled`): keeps the Infantry, Cavalry and Archer training queues busy.
+- **Tech Research** (off by default, `tasks.tech_research.enabled`, NOT verified live): keeps the Academy's Growth tree researching.
 - **Auto-Join**: re-arms the alliance Auto-Join before its ~8 hour countdown runs out.
 
 It is event-driven (no fixed polling): it records end times in `state.json` and wakes at the earliest one plus a small random jitter, with a slow fallback re-check.
@@ -78,6 +79,21 @@ Never tapped: Upgrade, Details, Finish, Speedups, Use, Replenish All (the task r
 
 Tap budget: a full 3-type cycle costs about 5-6 taps per type (arrow, Train hex, Train, back out, panel open/close), counted against `safety.max_taps_per_cycle` (30), which is shared with construction.
 
+## Tech Research flow
+
+**Off by default and not verified live** (`tasks.tech_research.enabled: false`; the parsers were written from the user's non-native screenshots, see `tests/fixtures/derived/README.md`). Settings: `max_swipes` (default 4, 0-8) and `tap_help` (default true). Enable it only after an observe-only look, a dry-run and one watched `--live --once` cycle with only this task enabled.
+
+1. Open the growth panel and read the **Tech Research** row. Busy gives an end time (`research_end` in `state.json`, also recorded by `--observe-only`). Idle: tap its arrow. Completed: collect first through the tick hex and, in the plain city view, the building at the camera (once), like troop training.
+2. The camera moves to the Academy and shows the floating Details / Upgrade / **Research** menu: tap the Research hex (nav target `menu_research_hex`, this task only).
+3. On the Growth tree (title "Tech Research" with the Growth tab selected; other tabs read as unknown) pick the **first available node, top to bottom, left to right**: skip `MAX`, locked (grey hex) and cut-off nodes. Tap it (nav `tech_node`).
+4. On the node popup: if any cost is short (or red, or unreadable) or there is no teal Research button, close the popup (its X, else Android BACK) and try the next node; never buy, never gems. Otherwise tap the teal **Research** button (the only allowlisted `Research`; found by label or by colour + clock beside the orange Finish).
+5. Read the countdown on the in-progress bar as the end time, then tap its teal **Help** button once (nav `research_help`) when `tap_help` is true.
+6. If nothing is available on screen: a **bounded swipe** (see below), rescan, at most `max_swipes` times, then give up with the log line `no research available`.
+
+Never tapped: the orange **Finish** (gems), the red **"-" cancel** button, Speedups, the tree's list icon, other tabs, any button but Research (`tasks/tech_research.py` refuses them even if a parser returned one; troop training and construction refuse the three new nav targets and the Research button). The gem guard still applies to every tap: for example the blue-armoured Camp Expansion icon trips it on the derived fixture and is simply skipped as "not tappable", never forced.
+
+**Swipe.** `TapGate.swipe` is the only drag the bot can make. It is refused unless the current frame is identified as the tech tree, uses one fixed region (x ~250, y 1000 -> 450, +-18 px of jitter, 450 ms), counts against the tap budget plus a hard cap of 8 swipes per cycle, honours the STOP file, logs `would swipe` and sends nothing in dry-run, and does not exist in observe-only (no gate). After each swipe the task compares frames (`screens.tree_moved`); if the tree did not move, it stops.
+
 ## Auto-Join flow
 
 Auto-Join lapses after about 8 hours, so the `auto_join` task re-arms it. It goes to
@@ -112,6 +128,8 @@ python kingshot.py shot training_shortfall   # training screen with a red (unaff
 python kingshot.py shot troop_rows_completed # panel with a Completed (green tick) troop row
 python kingshot.py shot troop_rows_all_busy  # panel with all three troop rows busy
 ```
+
+Tech Research needs NATIVE captures (720x1280), see `tests/fixtures/README.md` for the list (`tech_panel_idle`, `tech_academy_menu`, `tech_tree`, `tech_tree_scrolled`, `tech_node_popup`, `tech_node_popup_short`, `tech_tree_in_progress`, `tech_row_completed`, ...). Until they exist its tests run on derived fixtures and the native ones skip.
 
 ## Where things go
 

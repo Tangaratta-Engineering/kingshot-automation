@@ -13,6 +13,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from . import regions as R
 from .model import Box, Frame, Target
 from .safety import BUTTON_ALLOWLIST, NAV_TARGETS, Budget, deny_reason, stop_requested
 
@@ -72,6 +73,9 @@ class AdbDevice:
     def _send_back(self) -> None:
         self._dev("shell", "input", "keyevent", "4")
 
+    def _send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        self._dev("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms))
+
 
 def parse_foreground(dumpsys: str) -> str | None:
     import re
@@ -97,6 +101,7 @@ class FakeDevice:
         self.last_frame: Frame | None = None
         self.taps: list[tuple[int, int]] = []
         self.backs = 0
+        self.swipes: list[tuple[int, int, int, int, int]] = []
 
     def connect(self) -> None:
         pass
@@ -127,6 +132,10 @@ class FakeDevice:
 
     def _send_back(self) -> None:
         self.backs += 1
+        self._advance()
+
+    def _send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
+        self.swipes.append((x1, y1, x2, y2, duration_ms))
         self._advance()
 
 
@@ -203,6 +212,41 @@ class TapGate:
             self.log.info("DRY-RUN would press BACK (%s)", reason)
         self.budget.spend()
         return TapOutcome(self.live, not self.live, None, None)
+
+    def swipe(self, *, reason: str) -> TapOutcome:
+        """The one bounded drag: a vertical swipe inside the Tech Research tree card, offered ONLY
+        while the current frame is identified as TECH_TREE. Fixed region (regions.TECH_SWIPE_*, a
+        few px of jitter), counted in the tap budget plus a hard per-cycle swipe cap, STOP honoured,
+        dry-run logs and sends nothing."""
+        refusal = self._check_swipe()
+        if refusal:
+            return self._refuse("swipe", refusal, None, reason)
+        j = R.TECH_SWIPE_JITTER
+        x1, y1 = (self.rng.randint(v - j, v + j) for v in R.TECH_SWIPE_FROM)
+        x2, y2 = (self.rng.randint(v - j, v + j) for v in R.TECH_SWIPE_TO)
+        if self.live:
+            self.log.info("SWIPE (%d,%d) -> (%d,%d) (%s)", x1, y1, x2, y2, reason)
+            self.device._send_swipe(x1, y1, x2, y2, R.TECH_SWIPE_MS)
+        else:
+            self.log.info("DRY-RUN would swipe (%d,%d) -> (%d,%d) (%s)", x1, y1, x2, y2, reason)
+        self.budget.spend_swipe()
+        return TapOutcome(self.live, not self.live, None, None)
+
+    def _check_swipe(self) -> str | None:
+        if stop_requested(self.stop_file):
+            return "STOP file present"
+        frame = self.device.last_frame
+        if frame is None:
+            return "no frame"
+        from . import screens  # lazy: screens does not depend on the device layer
+
+        try:
+            screen = screens.identify(frame)
+        except Exception as exc:  # fail closed
+            return f"could not identify the screen: {exc!r}"
+        if screen is not screens.Screen.TECH_TREE:
+            return f"swipe only allowed on the tech tree (screen is {screen.name})"
+        return self.budget.can_swipe()
 
     def _check(self, target: Target) -> str | None:
         if stop_requested(self.stop_file):
