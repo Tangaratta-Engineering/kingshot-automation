@@ -17,7 +17,7 @@ scheduling:
   fallback_recheck_minutes: 30     # when no end time is known / a read failed
   wake_jitter_seconds: [20, 90]    # random extra delay added to each wake-up
   min_sleep_seconds: 60
-  disconnected_backoff_minutes: 60 # "logged in elsewhere"/disconnect: stay away this long
+  disconnected_backoff_minutes: 60 # only used when the Reconnect button cannot be found (see reconnect:)
   observe_interval_minutes: 5      # --observe-only cycle spacing
 
 tasks:
@@ -37,6 +37,15 @@ tasks:
     rearm_threshold_minutes: 60
     expected_full_hours: 8
     verify_tolerance_minutes: 15   # re-arm counts only if the countdown reads >= full - this
+
+reconnect:                         # "account logged in on another device" screen
+  wait_minutes: 5                  # first sight: screenshot + ALERT, no tap; tap Reconnect after this
+  kick_window_minutes: 5           # seen again this soon after a reconnect = kicked, user is playing
+  backoff_minutes: [15, 30, 60]    # waits after each kick (last value repeats), then tap directly
+  stable_minutes: 30               # connected this long without a kick resets the ladder
+  max_reconnects_per_day: 12       # Reconnect taps per local day (0 = never tap)
+  no_reconnect_file: NO_RECONNECT  # while this file exists the bot never taps Reconnect
+  load_wait_seconds: 90            # after tapping, wait up to this long for the game to load
 
 paths:
   logs: logs

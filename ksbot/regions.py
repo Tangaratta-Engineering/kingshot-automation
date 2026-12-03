@@ -32,6 +32,7 @@ PANEL_HEADER_MAX_X = 110  # section headers are left aligned; row labels are cen
 DIALOG_CLOSE_SEARCH: Box = (540, 40, 180, 420)  # white X in the tan title bar, top right
 BACK_ARROW_SEARCH: Box = (0, 0, 120, 100)  # teal back arrow, top left of full screens
 DIALOG_CENTRAL: Box = (60, 300, 600, 600)  # where "logged in elsewhere"-type messages sit
+DISCONNECT_BUTTON_ROW: Box = (20, 700, 680, 200)  # Contact Us (left) / Reconnect (right), "Tips" dialog
 
 AUTO_JOIN_TITLE: Box = (150, 100, 420, 90)
 AUTO_JOIN_STATUS: Box = (30, 180, 660, 90)  # "time remaining" and "Current Position" lines

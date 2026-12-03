@@ -34,7 +34,7 @@ def _check(section: str, name: str, value: Any, default: Any) -> Any:
     elif isinstance(default, tuple):
         ok = (
             isinstance(value, (list, tuple))
-            and len(value) == len(default)
+            and (len(value) >= 1 if where.endswith("backoff_minutes") else len(value) == len(default))
             and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
         )
         if not ok:
@@ -102,6 +102,26 @@ class SchedulingConfig:
 
 
 @dataclass
+class ReconnectConfig:
+    """Rules for the "logged in on another device" screen (see ksbot/reconnect.py)."""
+    wait_minutes: int = 5  # first sight: do nothing this long, then tap Reconnect if still there
+    kick_window_minutes: int = 5  # seen again this soon after a reconnect = kicked straight back
+    backoff_minutes: tuple = (15, 30, 60)  # waits after each kick; the last value repeats
+    stable_minutes: int = 30  # connected this long without a kick resets the ladder
+    max_reconnects_per_day: int = 12  # Reconnect taps per local day (0 = never tap)
+    no_reconnect_file: str = "NO_RECONNECT"  # while this file exists Reconnect is never tapped
+    load_wait_seconds: int = 90  # after tapping, wait up to this long for the game to load
+
+    def __post_init__(self) -> None:
+        if self.wait_minutes < 1 or self.kick_window_minutes < 0 or self.stable_minutes < 0:
+            raise ConfigError("reconnect: wait_minutes >= 1, kick_window_minutes/stable_minutes >= 0")
+        if any(m < 1 for m in self.backoff_minutes):
+            raise ConfigError("reconnect.backoff_minutes: every step must be >= 1")
+        if self.max_reconnects_per_day < 0 or self.load_wait_seconds < 0:
+            raise ConfigError("reconnect: max_reconnects_per_day and load_wait_seconds must be >= 0")
+
+
+@dataclass
 class ConstructionConfig:
     enabled: bool = True
     max_attempts_per_slot: int = 2
@@ -158,6 +178,7 @@ class Config:
     safety: SafetyConfig = field(default_factory=SafetyConfig)
     scheduling: SchedulingConfig = field(default_factory=SchedulingConfig)
     tasks: TasksConfig = field(default_factory=TasksConfig)
+    reconnect: ReconnectConfig = field(default_factory=ReconnectConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     root: Path = field(default_factory=lambda: Path.cwd())
 
@@ -185,13 +206,17 @@ class Config:
     def stop_file(self) -> Path:
         return self._p(self.safety.stop_file)
 
+    @property
+    def no_reconnect_file(self) -> Path:
+        return self._p(self.reconnect.no_reconnect_file)
+
 
 def config_from_dict(raw: Any, root: Path | None = None) -> Config:
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
         raise ConfigError("config: top level must be a mapping")
-    top = {"adb", "game", "safety", "scheduling", "tasks", "paths"}
+    top = {"adb", "game", "safety", "scheduling", "tasks", "reconnect", "paths"}
     unknown = sorted(set(raw) - top)
     if unknown:
         raise ConfigError(f"config: unknown key(s) {', '.join(unknown)}")
@@ -212,6 +237,7 @@ def config_from_dict(raw: Any, root: Path | None = None) -> Config:
                                     "tasks.troop_training"),
             auto_join=_section(AutoJoinConfig, tasks_raw.get("auto_join"), "tasks.auto_join"),
         ),
+        reconnect=_section(ReconnectConfig, raw.get("reconnect"), "reconnect"),
         paths=_section(PathsConfig, raw.get("paths"), "paths"),
     )
     if root is not None:

@@ -34,6 +34,8 @@ log = logging.getLogger("ksbot.troop_training")
 TROOP_TYPES = ("infantry", "cavalry", "archer")
 FILLABLE = ("idle", "completed")
 ALLOWED_BUTTONS = frozenset({"Train"})
+# construction-only (Upgrade hex of the same menu, tutorial-hand dismissal) or reconnect-only targets
+FORBIDDEN_NAV = frozenset({"menu_upgrade_hex", "dismiss_hand", "reconnect_button"})
 GRACE_SECONDS = 3.0
 
 _AFTER_ARROW = ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS", "GET_MORE", "HOME",
@@ -275,6 +277,9 @@ class TroopTrainingTask:
                 if target.name not in ALLOWED_BUTTONS:
                     raise NavigationError(f"refused: troop training never taps button "
                                           f"{target.name!r} ({reason})")
+            elif target.kind == "nav" and target.name in FORBIDDEN_NAV:
+                raise NavigationError(f"refused: troop training never taps {target.name!r} "
+                                      f"({reason})")
             elif target.kind != "nav":
                 raise NavigationError(f"refused: unknown target kind {target.kind!r} ({reason})")
         navigation.tap(ctx, target, reason)

@@ -26,8 +26,13 @@ from ksbot.tasks.base import Context, TaskResult
 
 log = logging.getLogger("ksbot.construction")
 
-AFTER_ARROW = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.HOME,
+AFTER_ARROW = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.BUILDING_MENU,
+               Screen.HOME,
                Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+AFTER_MENU_UPGRADE = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.BUILDING_MENU,
+                      Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
+AFTER_DISMISS = {Screen.UPGRADE, Screen.BUILDING_INFO, Screen.GET_MORE, Screen.BUILDING_MENU,
+                 Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
 AFTER_INFO_UPGRADE = {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.HOME,
                       Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
 AFTER_UPGRADE = {Screen.GET_MORE, Screen.UPGRADE, Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.UNKNOWN}
@@ -40,6 +45,7 @@ class ConstructionTask:
 
     def __init__(self, config) -> None:
         self.config = config
+        self._dismissed: set = set()
 
     # ------------------------------------------------------------ scheduling
     def next_due(self, state: State, now: datetime) -> datetime | None:
@@ -145,12 +151,18 @@ class ConstructionTask:
     def _fill_slot(self, ctx: Context, row: QueueRow) -> bool:
         attempts = max(1, self.config.tasks.construction.max_attempts_per_slot)
         for attempt in range(1, attempts + 1):
+            self._dismissed = set()  # one hand-dismissal tap per screen per attempt
             if row.arrow is None:
                 ctx.log.warning("slot %d: no arrow found; skipping", row.index)
                 return False
             navigation.tap(ctx, row.arrow, f"queue arrow, row {row.index}")
             frame, screen = self._resolve(ctx, AFTER_ARROW, {Screen.UPGRADE, Screen.GET_MORE,
-                                                             Screen.BUILDING_INFO})
+                                                             Screen.BUILDING_INFO,
+                                                             Screen.BUILDING_MENU})
+            if screen == Screen.BUILDING_MENU:  # floating Details / Upgrade / <third> hex menu
+                frame, screen = self._open_upgrade_from_menu(ctx, row.index, frame)
+                if screen is None:
+                    return False
             if screen == Screen.BUILDING_INFO:
                 frame, screen = self._open_upgrade_from_sheet(ctx, row.index, frame)
                 if screen is None:
@@ -173,10 +185,31 @@ class ConstructionTask:
             return False
         return False
 
+    def _open_upgrade_from_menu(self, ctx: Context, index: int, frame: Frame
+                                ) -> tuple[Frame, Screen | None]:
+        """Floating hex menu -> tap its 'Upgrade' hex (once) -> next screen (info sheet,
+        requirements or Get More). screen None means the slot was aborted (backed out with
+        Android BACK, never a tap)."""
+        hexagon = screens.parse_upgrade_hex(frame)
+        if hexagon is None:
+            self._abort_slot(ctx, index, "building menu without a usable Upgrade hex", frame)
+            return frame, None
+        ctx.log.info("slot %d: building menu, tapping its Upgrade hex", index)
+        navigation.tap(ctx, hexagon, f"Upgrade hex on building menu, slot {index}")
+        frame, screen = self._resolve(ctx, AFTER_MENU_UPGRADE,
+                                      {Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO})
+        if screen in (Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO):
+            return frame, screen
+        self._abort_slot(ctx, index, f"menu Upgrade hex tapped but screen is {screen.name}", frame)
+        return frame, None
+
     def _open_upgrade_from_sheet(self, ctx: Context, index: int, frame: Frame
                                  ) -> tuple[Frame, Screen | None]:
         """Building info sheet -> tap its header 'Upgrade' -> next screen. Returns
         (frame, screen); screen None means the slot was aborted (already backed out)."""
+        frame, ok = self._dismiss_hand(ctx, index, frame, Screen.BUILDING_INFO)
+        if not ok:
+            return frame, None
         info = screens.parse_building_info(frame)
         if info is None or info.upgrade_button is None:
             self._abort_slot(ctx, index, "building info sheet without a usable Upgrade button",
@@ -202,6 +235,9 @@ class ConstructionTask:
         return self._upgrade(ctx, index, frame, replenished=True)
 
     def _upgrade(self, ctx: Context, index: int, frame: Frame, replenished: bool = False) -> bool:
+        frame, ok = self._dismiss_hand(ctx, index, frame, Screen.UPGRADE)
+        if not ok:
+            return False
         info = screens.parse_upgrade_screen(frame)
         if info is None or info.upgrade_button is None:
             return self._abort_slot(ctx, index, "no Upgrade button (blocked prerequisite or "
@@ -239,6 +275,30 @@ class ConstructionTask:
             return True
         return self._abort_slot(ctx, index, f"Upgrade tapped but screen is {screen.name}; "
                                 "not touching anything unrecognised", frame)
+
+    def _dismiss_hand(self, ctx: Context, index: int, frame: Frame, screen: Screen
+                      ) -> tuple[Frame, bool]:
+        """Tutorial hand over a popup: tap the verified blank header spot once (per screen and
+        attempt), then re-read. Same popup -> carry on with the label path (the colour fallback
+        copes if the hand stayed). Anything else means the window closed: back out, abort the
+        slot (ok False). Without a hand or a verified spot nothing is tapped."""
+        if screen in self._dismissed:
+            return frame, True
+        target = screens.parse_dismiss_hand(frame)
+        if target is None:
+            return frame, True
+        self._dismissed.add(screen)
+        ctx.log.info("slot %d: tutorial hand over the %s, tapping a blank spot to dismiss it",
+                     index, screen.name)
+        navigation.tap(ctx, target, f"dismiss tutorial hand on {screen.name}, slot {index}")
+        frame2, screen2 = self._resolve(ctx, AFTER_DISMISS, {screen})
+        if screen2 == screen:
+            ctx.log.info("slot %d: hand %s", index,
+                         "gone" if screens.parse_dismiss_hand(frame2) is None else "still there")
+            return frame2, True
+        self._abort_slot(ctx, index, f"dismissing the hand left the {screen.name} "
+                         f"(now {screen2.name})", frame2)
+        return frame2, False
 
     def _abort_slot(self, ctx: Context, index: int, why: str, frame: Frame | None = None) -> bool:
         ctx.log.warning("slot %d aborted: %s", index, why)

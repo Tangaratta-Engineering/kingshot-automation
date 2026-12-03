@@ -22,6 +22,7 @@ from .vision import (
     boxes_overlap,
     button_body,
     find_text,
+    find_tutorial_hand,
     gem_blue_pixels,
     line_text,
     match_template,
@@ -283,6 +284,18 @@ def _building_menu_anchor(tokens: list[OcrToken]):
     return None
 
 
+def _upgrade_menu_labels(tokens: list[OcrToken]):
+    """(Details, Upgrade) labels of the floating hex menu when they sit on one row, Details
+    left of Upgrade, a hex apart (a third label - Train / Heal / ... - sits right of them).
+    Works for any building; the building-info sheet has no Details label."""
+    for det in find_text(tokens, r"^details$", R.BUILDING_MENU_AREA):
+        for up in find_text(tokens, r"^upgrade$", R.BUILDING_MENU_AREA):
+            if (abs(det.center[1] - up.center[1]) <= 45
+                    and 80 <= up.center[0] - det.center[0] <= 300):
+                return det, up
+    return None
+
+
 def _training_costs(tokens: list[OcrToken]) -> list[OcrToken]:
     return find_text(tokens, _COST_TOKEN, R.TRAIN_COSTS)
 
@@ -345,6 +358,8 @@ def identify(frame: Frame) -> Screen:
     menu = _building_menu_anchor(tokens)
     if menu is not None and (menu[2] or _building_info_header(frame.image, tokens) is None):
         return Screen.BUILDING_MENU
+    if _upgrade_menu_labels(tokens) is not None and _building_info_header(frame.image, tokens) is None:
+        return Screen.BUILDING_MENU  # Details / Upgrade / Heal (or any third hex) menu
 
     if _building_info_header(frame.image, tokens) is not None:
         return Screen.BUILDING_INFO
@@ -872,6 +887,144 @@ def parse_building_menu(frame: Frame) -> BuildingMenu | None:
             return BuildingMenu(title, None)
     return BuildingMenu(title, Target("button", "Train", tuple(int(v) for v in box), frame.id,
                                       (train.text,), float(train.score)))
+
+
+def parse_upgrade_hex(frame: Frame) -> Target | None:
+    """The 'Upgrade' hex of the floating Details / Upgrade / <third> menu, for the construction
+    task only (nav "menu_upgrade_hex"). The box is the hex body above the OCR label "Upgrade"
+    (the hand may hide the hex itself, never its label); it is refused if it would touch the
+    Details label/hex or any other label (Heal, Train, ...), or leave the screen."""
+    tokens = ocr(frame.image)
+    pair = _upgrade_menu_labels(tokens)
+    if pair is None:
+        return None
+    det, up = pair
+    box = _hex_zone(up, MENU_HEX)
+    x, y, w, h = box
+    if x < 0 or y < 0 or x + w > 720 or y + h > 1280 or boxes_overlap(box, up.box):
+        return None
+    for o in find_text(tokens, r"^[a-z]{3,12}$", R.BUILDING_MENU_AREA):
+        if o is up or o.center[1] < up.center[1] - 40 or o.center[1] > up.center[1] + 40:
+            continue
+        if boxes_overlap(box, o.box) or boxes_overlap(box, _hex_zone(o, 90)):
+            return None
+    if det.center[0] >= up.center[0]:
+        return None
+    return Target("nav", "menu_upgrade_hex", tuple(int(v) for v in box), frame.id, (up.text,),
+                  float(up.score))
+
+
+# ------------------------------------------------------------ Tutorial hand dismissal
+
+HAND_POPUP_AREA: Box = (0, 330, 720, 950)  # popup sheets only; the HUD's gold icons stay out of it
+_DISMISS_BOX = (80, 24)  # the target box: one tap lands inside it, the blank window is bigger
+_DISMISS_PAD = (28, 14)  # extra blank margin around the box that is verified as well
+_TAN_HSV = ((8, 26), (25, 130), (165, 250))  # the sheet header strip colour: (H, S, V) ranges
+
+
+def _blank_window_ok(frame: Frame, tokens: list[OcrToken], box: Box) -> bool:
+    """True when the box plus its margin is a flat tan patch of a sheet header: tan colour
+    throughout, no OCR text near it, nothing teal / orange / dark / white-ish, almost no edges."""
+    px, py = _DISMISS_PAD
+    x, y, w, h = box
+    x0, y0, x1, y1 = x - px, y - py, x + w + px, y + h + py
+    if x0 < 0 or y0 < 0 or x1 > 720 or y1 > 1280:
+        return False
+    win = (x0, y0, x1 - x0, y1 - y0)
+    if any(boxes_overlap(win, t.box) for t in tokens):
+        return False
+    crop = frame.image[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    (h0, h1), (s0, s1), (v0, v1) = _TAN_HSV
+    tan = ((hsv[..., 0] >= h0) & (hsv[..., 0] <= h1) & (hsv[..., 1] >= s0)
+           & (hsv[..., 1] <= s1) & (hsv[..., 2] >= v0) & (hsv[..., 2] <= v1))
+    if tan.mean() < 0.97:  # also rules out teal, orange, dark outlines and the white glove
+        return False
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    return float((cv2.Canny(gray, 40, 120) > 0).mean()) < 0.01
+
+
+def _info_dismiss_spot(frame: Frame, tokens: list[OcrToken]) -> Box | None:
+    """Building info sheet: the header strip between the "<Building> Lv. N (!)" title and the
+    teal Upgrade button."""
+    header = _building_info_header(frame.image, tokens)
+    if header is None:
+        return None
+    button, title = header
+    if not title:
+        return None
+    title_right = max(t.box[0] + t.box[2] for t in title) + 45  # the "(!)" icon follows the title
+    if button[0] - title_right < 150:
+        return None
+    cx = (title_right + button[0]) // 2
+    cy = int(np.mean([t.center[1] for t in title]))
+    return (cx - _DISMISS_BOX[0] // 2, cy - _DISMISS_BOX[1] // 2) + _DISMISS_BOX
+
+
+def _upgrade_dismiss_spot(frame: Frame, tokens: list[OcrToken]) -> Box | None:
+    """Requirements screen: the header strip right of the building title (x >= 430)."""
+    title = [t for t in tokens if 470 <= t.center[1] <= 560 and t.box[0] < 400]
+    if not title:
+        return None
+    title_right = max(t.box[0] + t.box[2] for t in title) + 110  # "Lv. N" may not be read
+    cx = max(430, title_right + 60)
+    if cx > 600:
+        return None
+    cy = int(np.mean([t.center[1] for t in title]))
+    return (cx - _DISMISS_BOX[0] // 2, cy - _DISMISS_BOX[1] // 2) + _DISMISS_BOX
+
+
+def parse_dismiss_hand(frame: Frame) -> Target | None:
+    """A blank spot inside a known popup that makes the tutorial hand go away (nav
+    "dismiss_hand"), for the construction task only. Offered only when the screen is the
+    building info sheet or the requirements screen, the hand is really in view, and the spot
+    verifies as flat blank header strip. The map behind a popup must never be tapped (that
+    closes the window), so there is no fallback position. The training screen and the floating
+    hex menu have no verified blank spot: they are not handled (their buttons are found by
+    colour anyway)."""
+    screen = identify(frame)
+    if screen not in (Screen.BUILDING_INFO, Screen.UPGRADE):
+        return None
+    if find_tutorial_hand(frame.image, HAND_POPUP_AREA) is None:
+        return None
+    tokens = ocr(frame.image)
+    box = (_info_dismiss_spot if screen == Screen.BUILDING_INFO else _upgrade_dismiss_spot)(
+        frame, tokens)
+    if box is None or not _blank_window_ok(frame, tokens, box):
+        return None
+    return Target("nav", "dismiss_hand", box, frame.id, (), 0.9)
+
+
+# ------------------------------------------------------------ Disconnected ("Tips") dialog
+
+def parse_reconnect_button(frame: Frame) -> Target | None:
+    """The teal 'Reconnect' button of the "account logged in on another device" dialog (nav
+    "reconnect_button"). Only ever produced on a DISCONNECTED screen: the dialog message must
+    be present, the OCR label must read exactly 'Reconnect', and the box is the teal button body
+    around that label. The sibling 'Contact Us' button is never returned: its label must not
+    sit inside the box and the box must lie right of it."""
+    tokens = ocr(frame.image)
+    # the message itself, not just the button label (which also matches _DISCONNECT)
+    if not _has(tokens, r"anotherdevice|loggedin|disconnect|network", R.DIALOG_CENTRAL):
+        return None
+    labels = find_text(tokens, r"^reconnect$", R.DISCONNECT_BUTTON_ROW)
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    contacts = find_text(tokens, r"^contact", R.DISCONNECT_BUTTON_ROW)
+    for piece, _ in _teal_pieces(frame.image, R.DISCONNECT_BUTTON_ROW):
+        x, y, w, h = piece
+        cx, cy = label.center
+        if not (x <= cx <= x + w and y <= cy <= y + h):
+            continue
+        if not (100 <= w <= 400 and 30 <= h <= 90):
+            return None
+        if any(boxes_overlap(piece, c.box) for c in contacts):
+            return None
+        if any(c.center[0] >= cx for c in contacts):  # Reconnect is the right-hand button
+            return None
+        return Target("nav", "reconnect_button", piece, frame.id, (label.text,), float(label.score))
+    return None
 
 
 # ------------------------------------------------------------ Training screen

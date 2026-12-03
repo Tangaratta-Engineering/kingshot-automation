@@ -559,3 +559,18 @@ def test_real_completed_panel_finds_tick_buttons_only_on_completed_rows(tmp_path
     idle = Frame(cv2.imread(str(__import__("pathlib").Path(__file__).parent / "fixtures"
                               / "home_panel_open.png")), 2, T0)
     assert all(r.check is None for r in screens.parse_troop_rows(idle))
+
+
+def test_troop_training_never_taps_the_menu_upgrade_hex(tmp_path, monkeypatch):
+    from ksbot.navigation import NavigationError
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME])
+    for target in (Target("nav", "menu_upgrade_hex", (325, 724, 72, 72), 1, ("Upgrade",)),
+                   Target("nav", "dismiss_hand", (325, 724, 72, 72), 1),
+                   Target("nav", "reconnect_button", (325, 724, 72, 72), 1, ("Reconnect",)),
+                   Target("button", "Upgrade", (325, 724, 72, 72), 1, ("Upgrade",)),
+                   Target("button", "Heal", (325, 724, 72, 72), 1, ("Heal",)),
+                   Target("button", "Details", (325, 724, 72, 72), 1, ("Details",))):
+        with pytest.raises(NavigationError):
+            task._tap(ctx, target, "test")
+    assert dev.taps == []

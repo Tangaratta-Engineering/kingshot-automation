@@ -85,7 +85,8 @@ def test_every_native_fixture_is_covered_by_the_regression_table():
            "training_screen_hand_native_b", "building_menu_native_annotated",
            "training_screen_hand_native_c", "building_info_sheet_hand_mill",
            "upgrade_screen_hand_mill_native", "panel_troops_completed_native",
-           "panel_tab_pond_background"}
+           "panel_tab_pond_background",
+           "building_menu_infirmary_hand_native", "disconnected_logged_in_elsewhere"}
     assert on_disk - new <= set(PREVIOUS_IDENTIFY), on_disk - new - set(PREVIOUS_IDENTIFY)
 
 
@@ -711,3 +712,33 @@ def test_upgrade_fallback_never_picks_finish_when_teal_is_gone():
     img = native("upgrade_screen_hand_mill_native").image.copy()
     img[1160:1255, 360:700] = img[1100, 20]  # wipe the teal button
     assert S.parse_upgrade_screen(Frame(img, 34, NOW)).upgrade_button is None
+
+
+# ---------------------------- floating Details / Upgrade / Heal menu (Infirmary, hand on Upgrade)
+
+INFIRMARY = "building_menu_infirmary_hand_native"
+DETAILS_BOX, HEAL_BOX = (190, 690, 90, 130), (445, 690, 90, 130)
+
+
+def test_infirmary_menu_recognised_and_upgrade_hex_returned(tmp_path):
+    f = native(INFIRMARY)
+    assert S.identify(f) is Screen.BUILDING_MENU
+    t = S.parse_upgrade_hex(f)
+    assert t is not None and (t.kind, t.name, t.frame_id) == ("nav", "menu_upgrade_hex", f.id)
+    assert _inside_rect(t.box, (310, 715, 100, 85), slack=4)
+    assert not boxes_overlap(t.box, DETAILS_BOX) and not boxes_overlap(t.box, HEAL_BOX)
+    assert gem_icon_in_region(f.image, t.box) is False
+    dev, gate = gate_for(tmp_path, f.image)
+    t = S.parse_upgrade_hex(dev.screenshot())
+    assert gate.tap(t, reason="test").refused is None
+    px, py = dev.taps[0]
+    x, y, w, h = t.box
+    assert x <= px <= x + w and y <= py <= y + h
+    assert S.parse_training_screen(f) is None
+
+
+def test_infirmary_menu_is_not_a_train_menu_target_and_other_screens_have_no_hex():
+    assert S.parse_building_menu(native(INFIRMARY)) is None or         S.parse_building_menu(native(INFIRMARY)).train_button is None
+    for name in ("home", "building_info_sheet", "upgrade_screen"):
+        assert S.parse_upgrade_hex(native(name)) is None
+    assert S.identify(native("building_info_sheet")) is Screen.BUILDING_INFO

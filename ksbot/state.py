@@ -39,7 +39,10 @@ class State:
     auto_join_expiry: datetime | None = None
     tasks: dict[str, TaskRecord] = field(default_factory=dict)
     counters: dict[str, dict[str, int]] = field(default_factory=dict)  # "YYYY-MM-DD" -> name -> n
-    disconnected_until: datetime | None = None
+    disconnected_until: datetime | None = None  # next re-check of the disconnect screen
+    disconnect_first_seen: datetime | None = None  # set while a disconnect episode is open
+    last_reconnect_at: datetime | None = None
+    reconnect_step: int = 0  # next index into reconnect.backoff_minutes
     last_error: str | None = None
 
     def task(self, name: str) -> TaskRecord:
@@ -80,6 +83,9 @@ class State:
             },
             "counters": self.counters,
             "disconnected_until": _iso(self.disconnected_until),
+            "disconnect_first_seen": _iso(self.disconnect_first_seen),
+            "last_reconnect_at": _iso(self.last_reconnect_at),
+            "reconnect_step": self.reconnect_step,
             "last_error": self.last_error,
         }
 
@@ -100,6 +106,9 @@ class State:
             str(day): {str(k): int(v) for k, v in c.items()} for day, c in (d.get("counters") or {}).items()
         }
         s.disconnected_until = _dt(d.get("disconnected_until"))
+        s.disconnect_first_seen = _dt(d.get("disconnect_first_seen"))
+        s.last_reconnect_at = _dt(d.get("last_reconnect_at"))
+        s.reconnect_step = max(0, int(d.get("reconnect_step", 0)))
         s.last_error = d.get("last_error")
         return s
 

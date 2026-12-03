@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from ksbot import lock as locking
 from ksbot.config import Config
+from ksbot.reconnect import Reconnector
 from ksbot.state import State, TaskRecord
 from ksbot.tasks.base import Context, TaskResult
 
@@ -107,6 +108,7 @@ class Runner:
         self.lock = lock  # InstanceLock or None; only cycles that can tap (live, dry-run) take it
         self.lock_clock = lock_clock or time.monotonic
         self.lock_outcome: str | None = None
+        self.reconnector = Reconnector(self)
 
     # ------------------------------------------------------------ helpers
     def stop_requested(self) -> bool:
@@ -203,7 +205,7 @@ class Runner:
         now = self.now()
         st = self.state
         if st.disconnected_until and st.disconnected_until > now:
-            return Wake(st.disconnected_until, "disconnected backoff")
+            return Wake(st.disconnected_until, "disconnected re-check")
         try:
             fg = self.device.foreground_package()
             if fg != self.config.game.package:
@@ -221,12 +223,9 @@ class Runner:
         self.log.debug("screen: %s", getattr(screen, "name", screen))
 
         if getattr(screen, "name", "") == "DISCONNECTED":
-            mins = self.config.scheduling.disconnected_backoff_minutes
-            st.disconnected_until = now + timedelta(minutes=mins)
-            self._save()
-            self.log.warning("ALERT: disconnected / logged in elsewhere; backing off %d min until %s",
-                             mins, st.disconnected_until.strftime("%H:%M:%S"))
-            return Wake(st.disconnected_until, "disconnected backoff")
+            at, reason = self.reconnector.handle(frame, now)
+            return Wake(at, reason)
+        self.reconnector.screen_ok(now)
 
         if self.observe_only:
             self._observe(frame, screen, now)
@@ -247,7 +246,12 @@ class Runner:
             if wake is not None:
                 return wake
             self._run_task(task, ctx)
-        return self._next_wake()
+        return self._capped(self._next_wake())
+
+    def _capped(self, wake: Wake) -> Wake:
+        """While the kick window after a reconnect is open, wake soon enough to notice a kick."""
+        at = self.reconnector.watch_cap(self.now(), wake.at)
+        return wake if at == wake.at else Wake(at, "watching for a kick after reconnect")
 
     def _return_home(self, ctx: Context) -> Wake | None:
         """Get back to the city before a due task runs (the camera may be on the world map or

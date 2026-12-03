@@ -235,12 +235,12 @@ def test_disconnected_backoff(tmp_path, caplog):
     r, clock, _, _ = make(tmp_path, [t], screens=Screens("DISCONNECTED"))
     w = r.run_cycle()
     assert t.runs == 0
-    assert w.at == T0 + timedelta(minutes=60)
-    assert r.state.disconnected_until == w.at
+    assert w.at == T0 + timedelta(minutes=5)  # first sight: wait reconnect.wait_minutes, no tap
+    assert r.state.disconnected_until == w.at and r.state.disconnect_first_seen == T0
     assert "ALERT" in caplog.text
-    # still backing off: no screenshot taken
+    # still waiting: no screenshot taken
     shots = r.device.shots
-    clock.t += timedelta(minutes=10)
+    clock.t += timedelta(minutes=2)
     w2 = r.run_cycle()
     assert w2.at == w.at and r.device.shots == shots and t.runs == 0
     # after the backoff, normal again

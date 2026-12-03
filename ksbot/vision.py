@@ -294,6 +294,35 @@ def match_template_all(
     return sorted(kept, key=lambda k: (k[1][1], k[1][0]))
 
 
+# ------------------------------------------------------------ tutorial hand overlay
+
+def find_tutorial_hand(image: np.ndarray, region: Box | None = None) -> Box | None:
+    """Box around the game's animated tutorial hand (white glove, gold cuff, black outline),
+    or None. The hand animates (it tilts), so no template is used: the gold cuff blob (small,
+    nothing like the wide gold Finish button) must sit among many grey shading pixels and black
+    outline pixels, which no plain popup has. Thresholds were measured on tests/fixtures."""
+    rx, ry, rw, rh = _clip_region(image, region)
+    crop = image[ry:ry + rh, rx:rx + rw]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    gold = ((h >= 15) & (h <= 28) & (s >= 150) & (v >= 190)).astype(np.uint8)
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    grey = ((s <= 35) & (v >= 90) & (v <= 185))
+    dark = v <= 45
+    n, _, stats, _ = cv2.connectedComponentsWithStats(gold, connectivity=8)
+    best: tuple[int, Box] | None = None
+    for x, y, w, hh, area in stats[1:]:
+        if not (350 <= area <= 2800) or w > 90 or hh > 100:
+            continue
+        x0, y0 = max(0, x - 70), max(0, y - 30)
+        x1, y1 = min(rw, x + w + 70), min(rh, y + hh + 130)
+        n_grey = int(grey[y0:y1, x0:x1].sum())
+        n_dark = int(dark[y0:y1, x0:x1].sum())
+        if n_grey >= 1800 and n_dark >= 600 and (best is None or n_grey > best[0]):
+            best = (n_grey, (int(rx + x0), int(ry + y0), int(x1 - x0), int(y1 - y0)))
+    return best[1] if best else None
+
+
 # ----------------------------------------------------------------- button bodies
 
 

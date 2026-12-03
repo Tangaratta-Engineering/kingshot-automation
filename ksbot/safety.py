@@ -13,13 +13,13 @@ BUTTON_ALLOWLIST = frozenset({"Upgrade", "Use", "Replenish All", "Enable", "Rest
 
 NAV_TARGETS = frozenset({
     "panel_open_tab", "panel_close_tab", "panel_town_tab", "queue_arrow", "nav_alliance",
-    "alliance_war_tile", "war_rally_tab", "queue_check", "auto_join_button", "dialog_close_x", "back_arrow", "world_town_button",
+    "alliance_war_tile", "war_rally_tab", "queue_check", "menu_upgrade_hex", "reconnect_button", "dismiss_hand", "auto_join_button", "dialog_close_x", "back_arrow", "world_town_button",
 })
 
 # Matched case-insensitively against every token. Leading \b on short words avoids
 # false hits like "management"; the rest are plain substrings (fail closed).
 _DENY = re.compile(
-    r"finish|stop|purchase|recharge|top[ -]?up|speed[ -]?up|\$|\bbuy|\bgem|\bpay|\bvip",
+    r"finish|stop|contact|purchase|recharge|top[ -]?up|speed[ -]?up|\$|\bbuy|\bgem|\bpay|\bvip",
     re.IGNORECASE,
 )
 # Number with optional thousands separators / decimals / K / M suffix, and no colon.

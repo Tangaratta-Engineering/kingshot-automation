@@ -482,3 +482,136 @@ def test_finish_never_tapped_on_upgrade_screen_after_sheet(tmp_path, fixtures_di
     task.run(ctx)
     assert names.count("Upgrade") == 2
     assert not any(inside(p, finish_box) for p in dev.taps)
+
+
+# ------------------------------------------------------------ floating hex menu (Infirmary)
+MENU = 61
+HEX_BOX = (325, 724, 72, 72)
+
+
+def install_menu(monkeypatch, hexagon=True):
+    install_fake_screens(monkeypatch)
+    SCREEN_BY_MARK[MENU] = Screen.BUILDING_MENU
+    monkeypatch.setattr(screens, "parse_upgrade_hex", lambda f: nav(f, "menu_upgrade_hex", HEX_BOX)
+                        if hexagon else None, raising=False)
+
+
+def test_menu_hex_then_info_sheet_then_header_upgrade_then_requirements(tmp_path, monkeypatch):
+    install_menu(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, 60, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "menu_upgrade_hex", "Upgrade", "Upgrade",
+                     "panel_close_tab"]
+    assert inside(dev.taps[2], HEX_BOX) and result.status == "ok"
+
+
+def test_menu_hex_straight_to_requirements(tmp_path, monkeypatch):
+    install_menu(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "menu_upgrade_hex", "Upgrade", "panel_close_tab"]
+    assert result.status == "ok"
+
+
+def test_menu_hex_then_shortfall_replenish(tmp_path, monkeypatch):
+    install_menu(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, GET_MORE, 31, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names[:5] == ["panel_open_tab", "queue_arrow", "menu_upgrade_hex", "Replenish All", "Upgrade"]
+
+
+def test_unknown_after_menu_hex_backs_out_with_back_not_taps(tmp_path, monkeypatch):
+    install_menu(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, UNKNOWN, 11, 22, 12))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names.count("menu_upgrade_hex") == 1 and "Upgrade" not in names
+    assert set(names[3:]) <= {"panel_open_tab", "panel_close_tab"}
+    assert 1 <= dev.backs <= 3 and result.status == "skipped"
+
+
+def test_menu_still_shown_after_hex_tap_is_not_tapped_again(tmp_path, monkeypatch):
+    install_menu(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, MENU, MENU, MENU, 11, 22, 12))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names.count("menu_upgrade_hex") == 1 and dev.backs <= 3
+
+
+def test_menu_without_usable_hex_taps_nothing_and_uses_back(tmp_path, monkeypatch):
+    install_menu(monkeypatch, hexagon=False)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, MENU, MENU, MENU, 11, 22, 12))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert "menu_upgrade_hex" not in names and "Upgrade" not in names
+    assert 1 <= dev.backs <= 3
+
+
+# ------------------------------------------------------------ tutorial hand dismissal
+HAND_UPGRADE, HAND_INFO, HAND_UPGRADE_STAYS = 70, 71, 72
+DISMISS_BOX = (343, 525, 80, 24)
+
+
+def install_hand(monkeypatch, spot=True):
+    install_fake_screens(monkeypatch)
+    SCREEN_BY_MARK.update({70: Screen.UPGRADE, 71: Screen.BUILDING_INFO, 72: Screen.UPGRADE})
+    monkeypatch.setattr(screens, "parse_dismiss_hand", lambda f: nav(f, "dismiss_hand", DISMISS_BOX)
+                        if spot and mark(f) in (70, 71, 72) else None, raising=False)
+
+
+def test_hand_on_info_sheet_is_dismissed_once_then_normal_label_path(tmp_path, monkeypatch):
+    install_hand(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_INFO, 60, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "dismiss_hand", "Upgrade", "Upgrade",
+                     "panel_close_tab"]
+    assert inside(dev.taps[2], DISMISS_BOX) and result.status == "ok"
+
+
+def test_hand_on_requirements_screen_is_dismissed_once(tmp_path, monkeypatch):
+    install_hand(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_UPGRADE, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "dismiss_hand", "Upgrade", "panel_close_tab"]
+    assert result.status == "ok"
+
+
+def test_hand_persisting_after_dismissal_uses_the_colour_fallback_without_a_second_tap(tmp_path, monkeypatch):
+    install_hand(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_UPGRADE, HAND_UPGRADE_STAYS,
+                                           PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names.count("dismiss_hand") == 1 and names.count("Upgrade") == 1
+    assert result.status == "ok"
+
+
+def test_window_closed_by_the_dismissal_backs_out_and_aborts_the_slot(tmp_path, monkeypatch):
+    install_hand(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_UPGRADE, 11, 22, 12))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names.count("dismiss_hand") == 1 and "Upgrade" not in names
+    assert result.status in ("skipped", "aborted") and dev.backs <= 3
+
+
+def test_unknown_screen_after_dismissal_backs_out_with_back_only(tmp_path, monkeypatch):
+    install_hand(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_INFO, UNKNOWN, 11, 22, 12))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names.count("dismiss_hand") == 1 and "Upgrade" not in names
+    assert set(names[3:]) <= {"panel_open_tab", "panel_close_tab"} and 1 <= dev.backs <= 3
+
+
+def test_no_verified_blank_spot_means_no_dismissal_tap(tmp_path, monkeypatch):
+    install_hand(monkeypatch, spot=False)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, HAND_UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert "dismiss_hand" not in names and names.count("Upgrade") == 1
