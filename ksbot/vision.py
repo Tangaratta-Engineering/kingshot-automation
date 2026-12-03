@@ -396,6 +396,23 @@ def gem_blue_pixels(image: np.ndarray, box: Box, margin: int = GEM_MARGIN) -> in
     return count
 
 
+def gem_icon_inside_box(image: np.ndarray, box: Box) -> bool:
+    """Like gem_icon_in_region but looks only INSIDE the box (no margin).
+
+    Used only for plain, opaque navigation controls (the growth-panel tabs) whose surroundings
+    are the moving city scene (water and blue roofs behind them trip the margin check).
+    Fail-safe in the same way: an invalid box or any error counts as a gem.
+    """
+    try:
+        x, y, w, h = (int(v) for v in box)
+        ih, iw = image.shape[:2]
+        if w <= 0 or h <= 0 or x + w <= 0 or y + h <= 0 or x >= iw or y >= ih:
+            return True
+        return gem_blue_pixels(image, (x, y, w, h), margin=0) >= GEM_MIN_PIXELS
+    except Exception:  # noqa: BLE001 - unsure means "gem present"
+        return True
+
+
 def gem_icon_in_region(image: np.ndarray, box: Box) -> bool:
     """True if a gem (blue diamond) is inside `box` or within 12 px of it.
 

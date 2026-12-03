@@ -593,6 +593,17 @@ def parse_upgrade_screen(frame: Frame) -> UpgradeInfo | None:
                 if duration is not None:
                     break
             break
+    if upgrade_button is None and requirements and all(r.ok for r in requirements):
+        # The tutorial hand can hide the label: the teal body beside Finish, with the clock or
+        # time (or an "Up..." fragment) as evidence, is the Upgrade button. Never when a
+        # requirement is unmet.
+        upgrade_button = _teal_by_colour(frame, tokens, "Upgrade", _UPGRADE_FRAGMENT,
+                                         R.UPGRADE_FALLBACK_ROW)
+        if upgrade_button is not None:
+            for text in upgrade_button.texts:
+                duration = parse_duration(text)
+                if duration is not None:
+                    break
     return UpgradeInfo(
         title=title,
         requirements=requirements,
@@ -908,6 +919,7 @@ def _teal_fraction(image: np.ndarray, box: Box) -> float:
 
 
 _LABEL_FRAGMENT = re.compile(r"^tr(a(i(n)?)?)?$", re.IGNORECASE)  # "Tr" / "Trai" under the hand
+_UPGRADE_FRAGMENT = re.compile(r"^up(g(r(a(d(e)?)?)?)?)?$", re.IGNORECASE)  # "Upg" under the hand
 _ORANGE = ((8, 25), 150, 150)  # Finish button: hue range, min saturation, min value
 
 
@@ -924,10 +936,10 @@ def _clock_icon(image: np.ndarray, body: Box) -> bool:
     return any(s[4] >= 80 and 14 <= s[2] <= 40 and 14 <= s[3] <= 40 for s in stats[1:])
 
 
-def _row_component_boxes(image: np.ndarray, hue: tuple[int, int], min_sat: int, min_val: int
-                         ) -> list[tuple[Box, int]]:
+def _row_component_boxes(image: np.ndarray, hue: tuple[int, int], min_sat: int, min_val: int,
+                         row: Box = R.TRAIN_BUTTON_ROW) -> list[tuple[Box, int]]:
     """(bbox, pixel count) of every blob of the given colour inside the button row."""
-    x, y, w, h = R.TRAIN_BUTTON_ROW
+    x, y, w, h = row
     hsv = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
     m = ((hsv[..., 0] >= hue[0]) & (hsv[..., 0] <= hue[1])
          & (hsv[..., 1] > min_sat) & (hsv[..., 2] > min_val)).astype(np.uint8)
@@ -937,18 +949,24 @@ def _row_component_boxes(image: np.ndarray, hue: tuple[int, int], min_sat: int, 
             for s in stats[1:] if s[4] > 300]
 
 
-def _finish_anchor(frame: Frame, tokens: list[OcrToken]) -> tuple[int, int] | None:
+def _finish_anchor(frame: Frame, tokens: list[OcrToken], row: Box = R.TRAIN_BUTTON_ROW
+                   ) -> tuple[int, int] | None:
     """(right edge x, centre y) of the Finish button: its OCR label, else its orange body."""
-    finish = _first(tokens, r"^finish", R.TRAIN_BUTTON_ROW)
+    finish = _first(tokens, r"^finish", row)
     if finish is not None:
         return finish.box[0] + finish.box[2], finish.center[1]
-    for (bx, by, bw, bh), _ in _row_component_boxes(frame.image, _ORANGE[0], _ORANGE[1], _ORANGE[2]):
+    for (bx, by, bw, bh), _ in _row_component_boxes(frame.image, _ORANGE[0], _ORANGE[1], _ORANGE[2], row):
         if bx < 120 and bw >= 140 and 40 <= bh <= 130:
             return bx + bw, by + bh // 2
     return None
 
 
 def _train_by_colour(frame: Frame, tokens: list[OcrToken]) -> Target | None:
+    return _teal_by_colour(frame, tokens, "Train", _LABEL_FRAGMENT, R.TRAIN_BUTTON_ROW)
+
+
+def _teal_by_colour(frame: Frame, tokens: list[OcrToken], name: str, fragment: re.Pattern,
+                    row: Box) -> Target | None:
     """The Train button found by its colour instead of its label (the tutorial hand and the
     OCR often hide or truncate "Train"; the clock + HH:MM:SS stays readable). Needs ALL of:
     the Finish button (orange, left) as an anchor; a teal button-sized body to its right on
@@ -956,11 +974,11 @@ def _train_by_colour(frame: Frame, tokens: list[OcrToken]) -> Target | None:
     positive evidence inside the body (a time, a "Tr"/"Trai"/"Train" fragment, or the clock icon
     when the hand hides every character).
     Never returns the Finish button (a different colour, left of the anchor)."""
-    anchor = _finish_anchor(frame, tokens)
+    anchor = _finish_anchor(frame, tokens, row)
     if anchor is None:
         return None
     anchor_right, anchor_cy = anchor
-    pieces = [(box, area) for box, area in _row_component_boxes(frame.image, (80, 100), 90, 100)
+    pieces = [(box, area) for box, area in _row_component_boxes(frame.image, (80, 100), 90, 100, row)
               if box[0] >= anchor_right + 8 and abs(box[1] + box[3] // 2 - anchor_cy) <= 60]
     if not pieces:
         return None
@@ -985,13 +1003,13 @@ def _train_by_colour(frame: Frame, tokens: list[OcrToken]) -> Target | None:
     evidence = [t for t in seen
                 if parse_duration(t.text) is not None
                 or _GARBLED_TIME.match(t.text.replace(" ", ""))
-                or _LABEL_FRAGMENT.match(t.compact)]
+                or fragment.match(t.compact)]
     # The hand can hide the label AND the digits; the clock icon at the left of the body is
     # then the evidence (the Speedups / gem-price buttons have none).
     if not evidence and not _clock_icon(frame.image, body):
         return None
     texts = tuple(dict.fromkeys(t.text for t in evidence))  # only vetted text reaches the gate
-    return Target("button", "Train", tuple(int(v) for v in body), frame.id, texts,
+    return Target("button", name, tuple(int(v) for v in body), frame.id, texts,
                   float(max(t.score for t in evidence)) if evidence else 0.5)
 
 

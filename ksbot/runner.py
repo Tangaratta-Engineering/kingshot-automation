@@ -471,11 +471,12 @@ def build_runner(config: Config, *, live: bool, observe_only: bool) -> Runner:
     gate = None
     tasks: list = []
     if not observe_only:
-        from ksbot.vision import gem_icon_in_region
+        from ksbot.vision import gem_icon_in_region, gem_icon_inside_box
 
         gate = TapGate(
             device, live=live, stop_file=config.stop_file, budget=budget,
             gem_check=gem_icon_in_region, shots_dir=config.shots_dir, rng=random.Random(), logger=log,
+            tight_gem_check=gem_icon_inside_box,
         )
         tasks = build_tasks(config)
     state = State.load(config.state_path)

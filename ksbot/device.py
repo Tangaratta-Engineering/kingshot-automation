@@ -145,17 +145,26 @@ def human_pause(rng: random.Random, lo: float, hi: float,
     return seconds
 
 
+# Pure navigation controls that sit on the moving city scene. Their gem check looks inside the
+# control only, because water/roofs behind them are blue. Buttons and every other nav target keep
+# the full margin check.
+TIGHT_GEM_NAV_TARGETS = frozenset({"panel_open_tab", "panel_close_tab"})
+
+
 class TapGate:
     """THE ONLY path that can make the device tap."""
 
     def __init__(self, device, *, live: bool, stop_file: Path, budget: Budget,
                  gem_check: Callable[[np.ndarray, Box], bool] | None, shots_dir: Path,
-                 rng: random.Random | None = None, logger: logging.Logger | None = None) -> None:
+                 rng: random.Random | None = None, logger: logging.Logger | None = None,
+                 tight_gem_check: Callable[[np.ndarray, Box], bool] | None = None) -> None:
         self.device = device
         self.live = live
         self.stop_file = Path(stop_file)
         self.budget = budget
         self.gem_check = gem_check
+        # Margin-free check, used ONLY for TIGHT_GEM_NAV_TARGETS (never for buttons).
+        self.tight_gem_check = tight_gem_check
         self.shots_dir = Path(shots_dir)
         self.rng = rng or random.Random()
         self.log = logger or logging.getLogger("ksbot.gate")
@@ -213,8 +222,12 @@ class TapGate:
             return f"box {target.box} not sane"
         if self.gem_check is None:
             return "no gem check configured (fail closed)"
+        check = self.gem_check
+        if (target.kind == "nav" and target.name in TIGHT_GEM_NAV_TARGETS
+                and self.tight_gem_check is not None):
+            check = self.tight_gem_check
         try:
-            if self.gem_check(frame.image, target.box):
+            if check(frame.image, target.box):
                 return "gem icon/price near target"
         except Exception as exc:  # fail closed on any detector error
             return f"gem check failed: {exc!r}"

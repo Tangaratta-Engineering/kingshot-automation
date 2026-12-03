@@ -39,6 +39,7 @@ AUTO_JOIN_BUTTONS: Box = (40, 1030, 640, 130)  # grey/orange Stop (left), teal E
 
 UPGRADE_REQUIREMENTS_X = (30, 700)  # requirement rows span the dialog width
 UPGRADE_TICK_X = (430, 130)  # (x, w) strip where the green tick sits on a requirement row
+UPGRADE_FALLBACK_ROW: Box = (0, 1120, 720, 160)  # where Finish / Upgrade really sit (y ~1165-1250)
 UPGRADE_BUTTON_ROW: Box = (0, 880, 720, 220)  # Finish (left, orange, gem) / Upgrade (right, teal)
 
 # Building info sheet (bottom of screen after the queue arrow): its header line holds the

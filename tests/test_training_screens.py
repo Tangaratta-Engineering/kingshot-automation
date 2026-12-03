@@ -83,7 +83,8 @@ def test_every_native_fixture_is_covered_by_the_regression_table():
     on_disk = {p.stem for p in FIX.glob("*.png")}
     new = {"world_map", "world_map_annotated", "training_screen_hand_native",
            "training_screen_hand_native_b", "building_menu_native_annotated",
-           "training_screen_hand_native_c", "building_info_sheet_hand_mill"}
+           "training_screen_hand_native_c", "building_info_sheet_hand_mill",
+           "upgrade_screen_hand_mill_native"}
     assert on_disk - new <= set(PREVIOUS_IDENTIFY), on_disk - new - set(PREVIOUS_IDENTIFY)
 
 
@@ -655,3 +656,57 @@ def test_building_info_header_ignores_a_teal_button_further_down():
     img[500:565, 440:720] = img[570, 300]  # remove the header button
     img[620:670, 527:695] = (170, 190, 20)  # teal (BGR) button in the body, not in the header row
     assert S.parse_building_info(Frame(img, 22, NOW)) is None or         S.parse_building_info(Frame(img, 22, NOW)).upgrade_button is None
+
+
+# ------------------------- upgrade requirements screen, hand over the "Upgrade" label
+
+UP_FINISH = (30, 1165, 322, 86)
+UP_BUTTON = (368, 1165, 324, 86)
+
+
+def test_upgrade_screen_hand_mill_button_found_by_colour(tmp_path):
+    f = native("upgrade_screen_hand_mill_native")
+    assert S.identify(f) is Screen.UPGRADE
+    info = S.parse_upgrade_screen(f)
+    t = info.upgrade_button
+    assert t is not None and (t.kind, t.name, t.frame_id) == ("button", "Upgrade", f.id)
+    assert _inside_rect(t.box, UP_BUTTON) and not boxes_overlap(t.box, UP_FINISH)
+    assert info.upgrade_duration == timedelta(minutes=12, seconds=33)
+    dev, gate = gate_for(tmp_path, f.image)
+    fr = dev.screenshot()
+    t = S.parse_upgrade_screen(fr).upgrade_button
+    assert gate.tap(t, reason="test").refused is None
+    px, py = dev.taps[0]
+    assert _inside_rect((px, py, 1, 1), UP_BUTTON, slack=0)
+    assert not boxes_overlap((px, py, 1, 1), UP_FINISH)
+    assert {v.name for v in vars(S.parse_upgrade_screen(fr)).values()
+            if isinstance(v, Target)} <= {"Upgrade", "dialog_close_x"}
+    assert gate.tap(Target("button", "Upgrade", UP_FINISH, fr.id, ()), reason="test").refused
+
+
+def test_upgrade_screen_older_fixture_unchanged():
+    info = S.parse_upgrade_screen(native("upgrade_screen"))
+    assert info.upgrade_button is not None and _inside_rect(info.upgrade_button.box, UP_BUTTON)
+    assert info.upgrade_duration is not None
+
+
+def test_upgrade_fallback_refused_on_shortfall_gem_or_no_evidence():
+    base = native("upgrade_screen_hand_mill_native").image
+    img = base.copy()
+    img[845:892, 90:300] = img[900, 300]  # iron row background
+    img[845:892, 465:525] = img[900, 300]  # its tick
+    cv2.putText(img, "1.16K/5.7K", (96, 882), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (60, 60, 255), 2)
+    info = S.parse_upgrade_screen(Frame(img, 31, NOW))
+    assert info.upgrade_button is None
+    gem = base.copy()
+    gem[1190:1225, 400:438] = base[1205:1240, 160:198]  # Finish gem pasted on the teal body
+    assert S.parse_upgrade_screen(Frame(gem, 32, NOW)).upgrade_button is None
+    flat = base.copy()
+    flat[1172:1245, 375:685] = base[1243, 380]  # no clock, no text
+    assert S.parse_upgrade_screen(Frame(flat, 33, NOW)).upgrade_button is None
+
+
+def test_upgrade_fallback_never_picks_finish_when_teal_is_gone():
+    img = native("upgrade_screen_hand_mill_native").image.copy()
+    img[1160:1255, 360:700] = img[1100, 20]  # wipe the teal button
+    assert S.parse_upgrade_screen(Frame(img, 34, NOW)).upgrade_button is None
