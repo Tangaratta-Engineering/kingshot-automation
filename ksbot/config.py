@@ -86,6 +86,8 @@ class SchedulingConfig:
     min_sleep_seconds: int = 60
     disconnected_backoff_minutes: int = 60
     observe_interval_minutes: int = 5
+    # Queue for the single-instance tap lock (ksbot.lock) at most this long, then exit (code 4).
+    lock_wait_minutes: int = 20
 
     def __post_init__(self) -> None:
         lo, hi = self.wake_jitter_seconds
@@ -95,6 +97,8 @@ class SchedulingConfig:
             raise ConfigError("scheduling: minute values must be >= 1")
         if self.min_sleep_seconds < 0 or self.observe_interval_minutes < 1:
             raise ConfigError("scheduling: min_sleep_seconds >= 0 and observe_interval_minutes >= 1")
+        if self.lock_wait_minutes < 0:
+            raise ConfigError("scheduling.lock_wait_minutes must be >= 0")
 
 
 @dataclass
@@ -144,6 +148,7 @@ class PathsConfig:
     logs: str = "logs"
     state: str = "state.json"
     shots: str = "logs/shots"
+    lock: str = "ksbot.lock"
 
 
 @dataclass
@@ -171,6 +176,10 @@ class Config:
     @property
     def shots_dir(self) -> Path:
         return self._p(self.paths.shots)
+
+    @property
+    def lock_path(self) -> Path:
+        return self._p(self.paths.lock)
 
     @property
     def stop_file(self) -> Path:

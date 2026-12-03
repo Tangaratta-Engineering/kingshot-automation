@@ -44,6 +44,8 @@ UPGRADE_BUTTON_ROW: Box = (0, 880, 720, 220)  # Finish (left, orange, gem) / Upg
 # Building info sheet (bottom of screen after the queue arrow): its header line holds the
 # "<Building> Lv. N" title and the teal Upgrade button at the right. Sheet height varies.
 BUILDING_INFO_HEADER: Box = (380, 330, 340, 760)
+BUILDING_INFO_TITLE: Box = (0, 330, 450, 760)  # the "<Building> Lv. N" title tokens (left of the button)
+BUILDING_INFO_BUTTON_X0 = 440  # the header Upgrade button sits right of this x
 
 GET_MORE_BOTTOM: Box = (0, 850, 720, 300)  # Replenish All
 

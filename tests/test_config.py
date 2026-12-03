@@ -29,7 +29,10 @@ def test_shipped_config_yml_loads_with_defaults():
     c = load_config(ROOT / "config.yml")
     assert c.root == ROOT
     assert c.adb.path == r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe"
-    assert c == config_from_dict({}, root=ROOT)
+    # The shipped config deliberately differs from the code defaults in one place: troop
+    # training is switched on for unattended runs (the code default stays off).
+    expected = config_from_dict({"tasks": {"troop_training": {"enabled": True}}}, root=ROOT)
+    assert c == expected
 
 
 def test_override_and_jitter_list_becomes_tuple():

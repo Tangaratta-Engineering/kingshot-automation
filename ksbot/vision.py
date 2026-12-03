@@ -361,6 +361,7 @@ GEM_HUE = (96, 125)
 GEM_MIN_SAT, GEM_MIN_VAL = 90, 120
 GEM_MIN_PIXELS = 25
 GEM_MARGIN = 12
+GEM_PLATEAU_PIXELS = 1200  # one flat colour bin this large is background, not a gem icon
 
 
 def gem_blue_pixels(image: np.ndarray, box: Box, margin: int = GEM_MARGIN) -> int:
@@ -375,7 +376,24 @@ def gem_blue_pixels(image: np.ndarray, box: Box, margin: int = GEM_MARGIN) -> in
         & (hsv[..., 1] >= GEM_MIN_SAT)
         & (hsv[..., 2] >= GEM_MIN_VAL)
     )
-    return int(m.sum())
+    count = int(m.sum())
+    if count >= GEM_PLATEAU_PIXELS:
+        # A big blue scene background (the blue troop-training screen: H~97 S~106 V~174 with a
+        # soft vertical gradient) is not a gem. When one colour bin alone is larger than any
+        # gem icon could be, drop that bin and its near neighbours (the gradient). A gem on that
+        # background still counts through its own, more saturated, varied pixels; a gem-sized
+        # dominant bin never reaches the plateau size, so real gems are never discounted.
+        hh = hsv[..., 0].astype(np.int32)
+        ss = (hsv[..., 1] >> 4).astype(np.int32)
+        vv = (hsv[..., 2] >> 4).astype(np.int32)
+        key = (hh * 10000 + ss * 100 + vv)[m]
+        values, counts = np.unique(key, return_counts=True)
+        if counts.max() >= GEM_PLATEAU_PIXELS:
+            top = int(values[counts.argmax()])
+            h0, s0, v0 = top // 10000, (top // 100) % 100, top % 100
+            near = (np.abs(hh - h0) <= 3) & (np.abs(ss - s0) <= 1) & (np.abs(vv - v0) <= 3)
+            count = int((m & ~near).sum())
+    return count
 
 
 def gem_icon_in_region(image: np.ndarray, box: Box) -> bool:

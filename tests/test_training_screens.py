@@ -81,7 +81,9 @@ def test_existing_fixtures_identify_as_before(name):
 
 def test_every_native_fixture_is_covered_by_the_regression_table():
     on_disk = {p.stem for p in FIX.glob("*.png")}
-    new = {"world_map", "world_map_annotated"}
+    new = {"world_map", "world_map_annotated", "training_screen_hand_native",
+           "training_screen_hand_native_b", "building_menu_native_annotated",
+           "training_screen_hand_native_c", "building_info_sheet_hand_mill"}
     assert on_disk - new <= set(PREVIOUS_IDENTIFY), on_disk - new - set(PREVIOUS_IDENTIFY)
 
 
@@ -361,3 +363,295 @@ def test_shortfall_from_red_token_that_is_not_a_valid_fraction():
     info = S.parse_training_screen(Frame(img, 9, NOW))
     assert info is not None and info.shortfall is True
     assert S.parse_training_screen(derived("training_screen_hand")).shortfall is False
+
+
+# ------------------------------------------- REAL native training screen (live capture)
+# training_screen_hand_native.png: Veteran Archer, quantity at max, tutorial hand over the
+# Train label; the orange Finish (gem price 1,169, FORBIDDEN) left, teal Train right.
+# training_screen_hand_native_b.png: the same screen a moment later (hand elsewhere), carrying
+# the gate's red REFUSED overlay text in the top-left corner.
+
+FINISH_BOX = (66, 1070, 285, 80)
+TRAIN_BUTTON = (370, 1070, 285, 80)  # the real teal button, measured on the capture
+NATIVE = ["training_screen_hand_native", "training_screen_hand_native_b"]
+
+
+def _inside_rect(inner, outer, slack=6):
+    ix, iy, iw, ih = inner
+    ox, oy, ow, oh = outer
+    return ix >= ox - slack and iy >= oy - slack and ix + iw <= ox + ow + slack \
+        and iy + ih <= oy + oh + slack
+
+
+@pytest.mark.parametrize("name", NATIVE)
+def test_native_training_screen_parses_with_hand_over_label(name):
+    f = native(name)
+    assert S.identify(f) is Screen.TRAINING
+    info = S.parse_training_screen(f)
+    assert info is not None
+    assert (info.title.replace(" ", ""), info.troop) == ("VeteranArcher", "archer")
+    assert info.shortfall is False and len(info.costs) == 4 and all(c.ok for c in info.costs)
+    assert info.quantity not in (None, 0)
+    t = info.train_button
+    assert t is not None and (t.kind, t.name, t.frame_id) == ("button", "Train", f.id)
+    assert _inside_rect(t.box, TRAIN_BUTTON)
+    assert not boxes_overlap(t.box, FINISH_BOX) and t.box[0] > FINISH_BOX[0] + FINISH_BOX[2]
+    assert info.train_duration == timedelta(hours=1, minutes=27, seconds=37)
+    assert info.label_seen is False  # "Train" is hidden by the hand: found by colour + clock
+    from ksbot.tasks.troop_training import TroopTrainingTask
+    assert TroopTrainingTask._training_problem("archer", info) is None
+    assert "training screen is for archer" in TroopTrainingTask._training_problem("infantry", info)
+
+
+def test_native_training_screen_gate_accepts_train_never_finish(tmp_path):
+    dev, gate = gate_for(tmp_path, native("training_screen_hand_native").image)
+    f = dev.screenshot()
+    info = S.parse_training_screen(f)
+    assert gate.tap(info.train_button, reason="test").refused is None
+    x, y, w, h = info.train_button.box
+    assert len(dev.taps) == 1 and x <= dev.taps[0][0] <= x + w and y <= dev.taps[0][1] <= y + h
+    assert not boxes_overlap((dev.taps[0][0], dev.taps[0][1], 1, 1), FINISH_BOX)
+    # No target the parser returns is anything but Train / the back arrow.
+    assert {v.name for v in vars(info).values() if isinstance(v, Target)} <= {"Train", "back_arrow"}
+    for bad in ("Finish", "Speedups", "Details", "Training"):
+        forged = Target("button", bad, FINISH_BOX, f.id, ())
+        assert gate.tap(forged, reason="test").refused, bad
+    assert gate.tap(Target("button", "Train", FINISH_BOX, f.id, ("Finish", "1,169")),
+                    reason="test").refused  # even mislabelled, the Finish box is refused (gem)
+    assert len(dev.taps) == 1
+
+
+def test_native_gem_detector_fires_on_finish_not_on_train():
+    img = native("training_screen_hand_native").image
+    assert gem_icon_in_region(img, FINISH_BOX) is True
+    assert gem_icon_in_region(img, TRAIN_BUTTON) is False
+    assert gem_icon_in_region(img, S.parse_training_screen(native("training_screen_hand_native"))
+                              .train_button.box) is False
+
+
+def test_native_back_arrow_on_blue_background_is_not_a_gem():
+    f = native("training_screen_hand_native")
+    arrow = S.find_back_arrow(f)
+    assert arrow is not None and arrow.name == "back_arrow"
+    assert gem_icon_in_region(f.image, arrow.box) is False
+
+
+def test_back_arrow_gem_guard_still_fires_for_a_gem_on_the_blue_background():
+    img = native("training_screen_hand_native").image.copy()
+    gem = img[1105:1140, 158:196].copy()  # the gem icon of the Finish price
+    img[20:55, 40:78] = gem
+    assert gem_icon_in_region(img, (7, 13, 72, 54)) is True
+
+
+def test_flat_blue_plateau_alone_is_not_a_gem():
+    import numpy as np
+    img = np.full((300, 300, 3), (180, 140, 90), np.uint8)  # flat blue (BGR), H ~ 105
+    assert gem_icon_in_region(img, (50, 50, 100, 100)) is False
+
+
+def _train_frame(img, fid=11):
+    return Frame(img, fid, NOW)
+
+
+def _native_img():
+    return native("training_screen_hand_native").image.copy()
+
+
+def test_no_train_button_when_the_teal_button_is_a_gem_price_button():
+    img = _native_img()
+    img[1070:1150, 370:655] = (40, 150, 240)  # recolour the button orange (BGR) like Finish
+    gem = img[1105:1140, 158:196].copy()
+    img[1100:1135, 400:438] = gem
+    assert S.parse_training_screen(_train_frame(img)).train_button is None
+
+
+def test_no_train_button_when_teal_body_holds_a_gem():
+    img = _native_img()
+    img[1090:1125, 380:418] = img[1105:1140, 158:196]  # gem icon pasted onto the teal button
+    assert S.parse_training_screen(_train_frame(img)).train_button is None
+
+
+def test_no_train_button_when_finish_is_alone_or_right_button_is_missing():
+    img = _native_img()
+    img[1060:1160, 360:665] = img[1160:1180, 300:310].mean(axis=(0, 1)).astype("uint8")  # wipe it
+    assert S.parse_training_screen(_train_frame(img)).train_button is None
+
+
+def test_no_train_button_without_any_text_evidence():
+    img = _native_img()
+    body = img[1075:1145, 375:650]
+    body[:] = img[1141, 380]  # flatten the button: no clock, no label
+    assert S.parse_training_screen(_train_frame(img)).train_button is None
+
+
+def test_no_train_button_when_a_forbidden_word_is_in_the_body():
+    img = _native_img()
+    cv2.putText(img, "Buy", (395, 1100), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 3,
+                cv2.LINE_AA)
+    info = S.parse_training_screen(_train_frame(img))
+    assert info is None or info.train_button is None
+
+
+def test_train_accepted_with_only_a_partial_label_or_only_the_time():
+    base = _native_img()
+    only_label = base.copy()
+    only_label[1105:1145, 440:640] = base[1141, 380]  # paint the clock/time out, "Tr" stays
+    info = S.parse_training_screen(_train_frame(only_label))
+    assert info.train_button is not None and info.train_duration is None
+    only_time = base.copy()
+    only_time[1075:1104, 440:560] = base[1141, 380]  # paint "Tr" out, the time stays
+    info = S.parse_training_screen(_train_frame(only_time))
+    assert info.train_button is not None
+    assert info.train_duration == timedelta(hours=1, minutes=27, seconds=37)
+
+
+@pytest.mark.parametrize("text,ok", [("Tr", True), ("Trai", True), ("Train", True), ("tra", True),
+                                     ("T", False), ("Finish", False), ("Trap", False), ("", False)])
+def test_label_fragment_pattern(text, ok):
+    assert bool(S._LABEL_FRAGMENT.match(text)) is ok
+
+
+def test_native_red_cost_is_a_shortfall_and_blocks_the_task_check():
+    base = native("training_screen_hand_native")
+    cell = find_text(ocr(base.image), r"^11\.7M/16,500$")[0].box
+    img = _draw_cost(base.image, cell, "11.7M/16,500", (60, 60, 255))
+    info = S.parse_training_screen(Frame(img, 12, NOW))
+    from ksbot.tasks.troop_training import TroopTrainingTask
+    assert info.shortfall is True
+    assert "shortfall" in TroopTrainingTask._training_problem("archer", info)
+
+
+def test_quantity_zero_and_missing_costs_refuse():
+    import dataclasses
+    from ksbot.tasks.troop_training import TroopTrainingTask
+    info = S.parse_training_screen(native("training_screen_hand_native"))
+    assert "quantity is 0" in TroopTrainingTask._training_problem(
+        "archer", dataclasses.replace(info, quantity=0))
+    assert TroopTrainingTask._training_problem("archer", dataclasses.replace(info, costs=[]))
+    assert "Train button" in TroopTrainingTask._training_problem(
+        "archer", dataclasses.replace(info, train_button=None))
+
+
+def test_native_menu_screenshot_finds_the_train_hex():
+    f = native("building_menu_native_annotated")
+    assert S.identify(f) is Screen.BUILDING_MENU
+    menu = S.parse_building_menu(f)
+    assert menu.title.lower() == "range"
+    t = menu.train_button
+    assert t is not None and t.name == "Train"
+    assert _inside_rect(t.box, (430, 680, 110, 110))  # the hex, right of Upgrade
+
+
+# ------------------------- hand hides BOTH the "Train" label and the time digits (native _c)
+
+
+def test_native_c_train_found_by_clock_and_layout_only(tmp_path):
+    f = native("training_screen_hand_native_c")
+    assert S.identify(f) is Screen.TRAINING
+    info = S.parse_training_screen(f)
+    t = info.train_button
+    assert t is not None and (t.kind, t.name, t.frame_id) == ("button", "Train", f.id)
+    assert _inside_rect(t.box, TRAIN_BUTTON)
+    assert not boxes_overlap(t.box, FINISH_BOX) and t.box[0] > FINISH_BOX[0] + FINISH_BOX[2]
+    assert info.train_duration is None and info.label_seen is False
+    assert info.shortfall is False and len(info.costs) == 4 and info.quantity not in (None, 0)
+    from ksbot.tasks.troop_training import TroopTrainingTask
+    assert TroopTrainingTask._training_problem("archer", info) is None  # duration None is fine
+    dev, gate = gate_for(tmp_path, f.image)
+    fr = dev.screenshot()
+    info = S.parse_training_screen(fr)
+    assert gate.tap(info.train_button, reason="test").refused is None
+    px, py = dev.taps[0]
+    x, y, w, h = info.train_button.box
+    assert x <= px <= x + w and y <= py <= y + h
+    assert not boxes_overlap((px, py, 1, 1), FINISH_BOX)
+    assert gate.tap(Target("button", "Train", FINISH_BOX, fr.id, ()), reason="test").refused
+
+
+def test_clock_icon_is_required_when_no_text_is_readable():
+    img = native("training_screen_hand_native_c").image.copy()
+    img[1105:1145, 440:480] = img[1141, 380]  # paint the clock out: nothing left as evidence
+    info = S.parse_training_screen(_train_frame(img))
+    assert info.train_button is None
+
+
+def test_clock_detector_ignores_plain_teal_and_gem_price_buttons():
+    img = native("training_screen_hand_native_c").image
+    assert S._clock_icon(img, (370, 1070, 285, 80)) is True
+    assert S._clock_icon(img, (66, 1070, 285, 80)) is False  # Finish: orange body, no ring
+    flat = img.copy()
+    flat[1075:1145, 375:650] = img[1141, 380]
+    assert S._clock_icon(flat, (370, 1070, 285, 80)) is False
+
+
+def test_c_variant_still_refuses_gem_on_button_and_red_costs():
+    base = native("training_screen_hand_native_c").image
+    img = base.copy()
+    img[1090:1125, 480:518] = native("training_screen_hand_native").image[1105:1140, 158:196]
+    assert S.parse_training_screen(_train_frame(img)).train_button is None
+    cell = find_text(ocr(base), r"^11\.8M/16,500$")[0].box
+    red = _draw_cost(base, cell, "11.8M/16,500", (60, 60, 255))
+    assert S.parse_training_screen(Frame(red, 13, NOW)).shortfall is True
+
+
+def test_c_variant_with_speedups_state_is_not_a_train_screen():
+    f = derived("training_in_progress")
+    assert S.parse_training_screen(f) is None
+    assert S._find_train_button(f, ocr(f.image)) == (None, False)
+
+
+# ------------------------------------- building info sheet: header teal button, hand over it
+
+MILL_UPGRADE = (527, 512, 168, 44)  # the teal header button measured on the capture
+MILL_GREY_UPGRADE = (526, 622, 170, 88)  # grey Workbench Upgrade (145.7K/480): NEVER tap
+TOWER_UPGRADE = (527, 601, 168, 56)
+
+
+def test_building_info_mill_identified_and_header_button_returned(tmp_path):
+    f = native("building_info_sheet_hand_mill")
+    assert S.identify(f) is Screen.BUILDING_INFO
+    info = S.parse_building_info(f)
+    assert info is not None and "Mill" in info.title
+    t = info.upgrade_button
+    assert t is not None and (t.kind, t.name, t.frame_id) == ("button", "Upgrade", f.id)
+    assert _inside_rect(t.box, MILL_UPGRADE, slack=8)
+    assert not boxes_overlap(t.box, MILL_GREY_UPGRADE)
+    dev, gate = gate_for(tmp_path, f.image)
+    fr = dev.screenshot()
+    t = S.parse_building_info(fr).upgrade_button
+    assert gate.tap(t, reason="test").refused is None
+    px, py = dev.taps[0]
+    assert _inside_rect((px, py, 1, 1), MILL_UPGRADE, slack=0)
+    assert abs(py - 650) > 60  # far from the grey Workbench button
+
+
+def test_building_info_grey_workbench_upgrade_is_never_returned():
+    f = native("building_info_sheet_hand_mill")
+    t = S.parse_building_info(f).upgrade_button
+    assert t.box[1] + t.box[3] < 600 and t.center[1] < 580
+    # Hide the teal header button entirely: nothing may be returned (the grey one is no fallback).
+    img = f.image.copy()
+    img[500:565, 440:720] = img[570, 300]
+    f2 = Frame(img, 21, NOW)
+    info = S.parse_building_info(f2)
+    assert info is None or info.upgrade_button is None
+    assert S.identify(f2) is not Screen.BUILDING_INFO
+
+
+def test_building_info_defense_tower_still_works(tmp_path):
+    f = native("building_info_sheet")
+    assert S.identify(f) is Screen.BUILDING_INFO
+    info = S.parse_building_info(f)
+    assert "Defense Tower" in info.title
+    assert _inside_rect(info.upgrade_button.box, TOWER_UPGRADE, slack=8)
+    dev, gate = gate_for(tmp_path, f.image)
+    t = S.parse_building_info(dev.screenshot()).upgrade_button
+    assert gate.tap(t, reason="test").refused is None
+    assert not boxes_overlap((dev.taps[0][0], dev.taps[0][1], 1, 1), (518, 710, 186, 98))  # Equipped
+
+
+def test_building_info_header_ignores_a_teal_button_further_down():
+    img = native("building_info_sheet_hand_mill").image.copy()
+    img[500:565, 440:720] = img[570, 300]  # remove the header button
+    img[620:670, 527:695] = (170, 190, 20)  # teal (BGR) button in the body, not in the header row
+    assert S.parse_building_info(Frame(img, 22, NOW)) is None or         S.parse_building_info(Frame(img, 22, NOW)).upgrade_button is None

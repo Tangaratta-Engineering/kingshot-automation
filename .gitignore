@@ -14,6 +14,8 @@ logs/
 STOP
 _STOP
 backup/
+ksbot.lock
+ksbot.supervisor.lock
 
 # Personal data: raw network captures (cookies/PII) and account screenshots
 captures/

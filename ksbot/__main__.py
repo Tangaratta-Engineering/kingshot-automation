@@ -17,9 +17,13 @@ exit codes:
   0    finished normally (--once done, or STOP file found)
   2    usage or config error (bad flags, --live with --observe-only, invalid config.yml)
   3    preflight failed (device unreachable, screen not 720x1280, BlueStacks proxy set)
+  4    gave up waiting for another bot instance (scheduling.lock_wait_minutes, default 20)
   130  interrupted with Ctrl+C
 
 stop the bot by creating a file named STOP in the project folder.
+
+only one instance taps at a time (ksbot.lock): a second live / dry-run process queues, and runs
+its cycle in between the first one's cycles. --observe-only never waits.
 """
 
 

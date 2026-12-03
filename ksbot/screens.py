@@ -17,10 +17,12 @@ import numpy as np
 from . import regions as R
 from .model import Box, Frame, Target
 from .vision import (
+    GEM_MIN_PIXELS,
     OcrToken,
     boxes_overlap,
     button_body,
     find_text,
+    gem_blue_pixels,
     line_text,
     match_template,
     match_template_all,
@@ -214,15 +216,43 @@ _PANEL_MARKERS = (r"^wilderness$", r"buildingqueue$", r"troopstraining$", r"^tow
 _ALLIANCE_TILES = r"^(chests|territory|battle|tech|power|help|members|triumph|settings)$"
 
 
-def _building_info_header(tokens: list[OcrToken]) -> OcrToken | None:
-    """The sheet's teal "Upgrade" button token: right of a "<Building> Lv. N" title on the
-    same line, and no home bottom-nav (the sheet covers it)."""
+def _teal_pieces(image: np.ndarray, band: Box) -> list[tuple[Box, int]]:
+    """(bbox, pixels) of the teal blobs inside `band` (full-frame coords)."""
+    x, y, w, h = band
+    hsv = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 80) & (hsv[..., 0] <= 100) & (hsv[..., 1] > 90)
+         & (hsv[..., 2] > 100)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=4)
+    return [((int(s[0]) + x, int(s[1]) + y, int(s[2]), int(s[3])), int(s[4]))
+            for s in stats[1:] if s[4] > 120]
+
+
+def _building_info_header(image: np.ndarray, tokens: list[OcrToken]
+                          ) -> tuple[Box, list[OcrToken]] | None:
+    """(button box, title tokens) of the sheet header: a "<Building> Lv. N" title on the left
+    and, on the same row at the right end, the teal Upgrade button BODY. The label is not
+    needed (the tutorial hand can hide it). Only the header row is searched, so the grey
+    Upgrade button of a furniture item further down the sheet can never match. No home
+    bottom-nav may be visible (the sheet covers it)."""
     if len({t.compact for t in find_text(tokens, _NAV_LABELS, R.BOTTOM_NAV)}) >= 3:
         return None
-    for up in find_text(tokens, r"^upgrade$", R.BUILDING_INFO_HEADER):
-        if any(t.center[0] < up.box[0] and abs(t.center[1] - up.center[1]) <= 30
-               for t in find_text(tokens, r"lv\.?\d*$")):
-            return up
+    for lv in find_text(tokens, r"lv\.?\d*$", R.BUILDING_INFO_TITLE):
+        cy = lv.center[1]
+        band = (R.BUILDING_INFO_BUTTON_X0, cy - 30, 720 - R.BUILDING_INFO_BUTTON_X0, 60)
+        # The hand can cut the button into several blobs: take the union of those in the band.
+        pieces = [p for p, _ in _teal_pieces(image, band)]
+        if not pieces:
+            continue
+        x0 = min(p[0] for p in pieces)
+        y0 = min(p[1] for p in pieces)
+        x1 = max(p[0] + p[2] for p in pieces)
+        y1 = max(p[1] + p[3] for p in pieces)
+        box = (x0, y0, x1 - x0, y1 - y0)
+        if not (90 <= box[2] <= 230 and 30 <= box[3] <= 62) or x1 < 640 or x0 <= lv.box[0] + lv.box[2]:
+            continue
+        title = [t for t in tokens if t.box[0] + t.box[2] <= x0 + 4 and abs(t.center[1] - cy) <= 30]
+        return box, sorted(title, key=lambda t: t.box[0])
     return None
 
 
@@ -313,10 +343,10 @@ def identify(frame: Frame) -> Screen:
         return training
 
     menu = _building_menu_anchor(tokens)
-    if menu is not None and (menu[2] or _building_info_header(tokens) is None):
+    if menu is not None and (menu[2] or _building_info_header(frame.image, tokens) is None):
         return Screen.BUILDING_MENU
 
-    if _building_info_header(tokens) is not None:
+    if _building_info_header(frame.image, tokens) is not None:
         return Screen.BUILDING_INFO
 
     panel_hits = sum(
@@ -594,16 +624,18 @@ class BuildingInfo:
 
 def parse_building_info(frame: Frame) -> BuildingInfo | None:
     """The sheet shown at the bottom after the queue arrow scrolls to a building. Only the
-    teal Upgrade button in the sheet header is returned; other buttons (Equipped, ...) are
-    ignored."""
+    teal Upgrade button BODY in the sheet header row (beside the "<Building> Lv. N" title) is
+    returned, found by colour so a hand over its label does not matter; other buttons (the
+    grey Equipped / furniture Upgrade, ...) are ignored."""
     tokens = ocr(frame.image)
-    up = _building_info_header(tokens)
-    if up is None:
+    header = _building_info_header(frame.image, tokens)
+    if header is None:
         return None
-    title = " ".join(t.text for t in sorted(
-        (t for t in tokens if t.center[0] < up.box[0] and abs(t.center[1] - up.center[1]) <= 30),
-        key=lambda t: t.box[0]))
-    return BuildingInfo(title, _button_target(frame, tokens, up, "Upgrade"))
+    box, title_tokens = header
+    title = " ".join(t.text for t in title_tokens)
+    if any(_FORBIDDEN_IN_BODY.search(t.text) for t in tokens_in_box(tokens, box)):
+        return BuildingInfo(title, None)
+    return BuildingInfo(title, _target(frame, "button", "Upgrade", box, tokens, 0.9))
 
 
 # ------------------------------------------------------------ Get More dialog
@@ -875,39 +907,104 @@ def _teal_fraction(image: np.ndarray, box: Box) -> float:
     return float(m.mean())
 
 
+_LABEL_FRAGMENT = re.compile(r"^tr(a(i(n)?)?)?$", re.IGNORECASE)  # "Tr" / "Trai" under the hand
+_ORANGE = ((8, 25), 150, 150)  # Finish button: hue range, min saturation, min value
+
+
+def _clock_icon(image: np.ndarray, body: Box) -> bool:
+    """True if the small orange/brown clock ring of the Train button is visible in the left
+    part of `body` (a compact ~24 px blob; the teal body itself has no such hue)."""
+    x, y, w, h = body
+    x1 = x + int(w * 0.45)
+    hsv = cv2.cvtColor(image[y:y + h, x:x1], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 5) & (hsv[..., 0] <= 24) & (hsv[..., 1] > 100)
+         & (hsv[..., 2] > 100)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    return any(s[4] >= 80 and 14 <= s[2] <= 40 and 14 <= s[3] <= 40 for s in stats[1:])
+
+
+def _row_component_boxes(image: np.ndarray, hue: tuple[int, int], min_sat: int, min_val: int
+                         ) -> list[tuple[Box, int]]:
+    """(bbox, pixel count) of every blob of the given colour inside the button row."""
+    x, y, w, h = R.TRAIN_BUTTON_ROW
+    hsv = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= hue[0]) & (hsv[..., 0] <= hue[1])
+         & (hsv[..., 1] > min_sat) & (hsv[..., 2] > min_val)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=4)
+    return [((int(s[0]) + x, int(s[1]) + y, int(s[2]), int(s[3])), int(s[4]))
+            for s in stats[1:] if s[4] > 300]
+
+
+def _finish_anchor(frame: Frame, tokens: list[OcrToken]) -> tuple[int, int] | None:
+    """(right edge x, centre y) of the Finish button: its OCR label, else its orange body."""
+    finish = _first(tokens, r"^finish", R.TRAIN_BUTTON_ROW)
+    if finish is not None:
+        return finish.box[0] + finish.box[2], finish.center[1]
+    for (bx, by, bw, bh), _ in _row_component_boxes(frame.image, _ORANGE[0], _ORANGE[1], _ORANGE[2]):
+        if bx < 120 and bw >= 140 and 40 <= bh <= 130:
+            return bx + bw, by + bh // 2
+    return None
+
+
+def _train_by_colour(frame: Frame, tokens: list[OcrToken]) -> Target | None:
+    """The Train button found by its colour instead of its label (the tutorial hand and the
+    OCR often hide or truncate "Train"; the clock + HH:MM:SS stays readable). Needs ALL of:
+    the Finish button (orange, left) as an anchor; a teal button-sized body to its right on
+    the same row; no Finish/Stop/Speedups/gem text and no gem-blue pixels in the body; and
+    positive evidence inside the body (a time, a "Tr"/"Trai"/"Train" fragment, or the clock icon
+    when the hand hides every character).
+    Never returns the Finish button (a different colour, left of the anchor)."""
+    anchor = _finish_anchor(frame, tokens)
+    if anchor is None:
+        return None
+    anchor_right, anchor_cy = anchor
+    pieces = [(box, area) for box, area in _row_component_boxes(frame.image, (80, 100), 90, 100)
+              if box[0] >= anchor_right + 8 and abs(box[1] + box[3] // 2 - anchor_cy) <= 60]
+    if not pieces:
+        return None
+    # The hand can cut the button into several blobs: grow the biggest one over its neighbours.
+    pieces.sort(key=lambda p: -p[1])
+    x0, y0, w0, h0 = pieces[0][0]
+    x1, y1 = x0 + w0, y0 + h0
+    for (bx, by, bw, bh), _ in pieces[1:]:
+        if bx <= x1 + 80 and bx + bw >= x0 - 80:
+            x0, y0, x1, y1 = min(x0, bx), min(y0, by), max(x1, bx + bw), max(y1, by + bh)
+    box = (x0, y0, x1 - x0, y1 - y0)
+    if not (140 <= box[2] <= 460 and 40 <= box[3] <= 130) or x1 > 720 or y1 > 1280:
+        return None
+    if _teal_fraction(frame.image, box) < 0.35:
+        return None
+    body = box
+    seen = tokens_in_box(tokens, body) + ocr_crop(frame.image, body)
+    if any(_TRAIN_DENY.search(t.text) for t in seen):
+        return None
+    if gem_blue_pixels(frame.image, body, margin=0) >= GEM_MIN_PIXELS:
+        return None
+    evidence = [t for t in seen
+                if parse_duration(t.text) is not None
+                or _GARBLED_TIME.match(t.text.replace(" ", ""))
+                or _LABEL_FRAGMENT.match(t.compact)]
+    # The hand can hide the label AND the digits; the clock icon at the left of the body is
+    # then the evidence (the Speedups / gem-price buttons have none).
+    if not evidence and not _clock_icon(frame.image, body):
+        return None
+    texts = tuple(dict.fromkeys(t.text for t in evidence))  # only vetted text reaches the gate
+    return Target("button", "Train", tuple(int(v) for v in body), frame.id, texts,
+                  float(max(t.score for t in evidence)) if evidence else 0.5)
+
+
 def _find_train_button(frame: Frame, tokens: list[OcrToken]) -> tuple[Target | None, bool]:
     """(target, label_seen). Primary: OCR "Train" on the button. Fallback for the tutorial
-    hand hiding that label (taps go through the hand): a teal body in the button row, RIGHT of
-    a "Finish" token on the same row, holding a clock-like text (a parseable or half-covered
-    HH:MM:SS) and no Finish/Stop/Speedups/gem text. Never returns the Finish button."""
-    row = R.TRAIN_BUTTON_ROW
-    seeds = find_text(tokens, r"^train$", row)
+    hand hiding that label (taps go through the hand): `_train_by_colour`."""
+    seeds = find_text(tokens, r"^train$", R.TRAIN_BUTTON_ROW)
     if seeds:
         target = _button_target(frame, tokens, seeds[0], "Train")
         if target is not None and any(_TRAIN_DENY.search(t) for t in target.texts):
             target = None
         return target, target is not None
-    finish = _first(tokens, r"^finish", row)
-    if finish is None:
-        return None, False
-    finish_right = finish.box[0] + finish.box[2]
-    for tok in find_text(tokens, r"\d|:", row):
-        if tok.center[0] < finish_right + 40 or abs(tok.center[1] - finish.center[1]) > 70:
-            continue
-        if parse_duration(tok.text) is None and not _GARBLED_TIME.match(tok.text.replace(" ", "")):
-            continue
-        body = button_body(frame.image, tok.box)
-        bx, by, bw, bh = body
-        if bx <= finish_right or not (140 <= bw <= 460 and 40 <= bh <= 130):
-            continue
-        if bx < 0 or by < 0 or bx + bw > 720 or by + bh > 1280:
-            continue
-        if _teal_fraction(frame.image, body) < 0.35:
-            continue
-        if any(_TRAIN_DENY.search(t.text) for t in tokens_in_box(tokens, body)):
-            continue
-        return _target(frame, "button", "Train", body, tokens, tok.score), False
-    return None, False
+    return _train_by_colour(frame, tokens), False
 
 
 def _quantity(tokens: list[OcrToken]) -> int | None:

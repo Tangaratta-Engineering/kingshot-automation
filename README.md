@@ -43,9 +43,13 @@ Edit `config.yml` if your ADB path or serial differs (defaults: BlueStacks `HD-A
 .\.venv\Scripts\python.exe -m ksbot --live                  # continuous, once you trust it
 ```
 
-Other flags: `--config PATH`, `--verbose` (DEBUG log). `--live` and `--observe-only` cannot be combined. `python -m ksbot --help` lists exit codes (0 ok, 2 usage/config, 3 preflight failed, 130 Ctrl+C).
+Other flags: `--config PATH`, `--verbose` (DEBUG log). `--live` and `--observe-only` cannot be combined. `python -m ksbot --help` lists exit codes (0 ok, 2 usage/config, 3 preflight failed, 4 gave up waiting for another instance, 130 Ctrl+C).
 
 Stop: create a file named `STOP` in this folder (delete it before the next start), or press Ctrl+C.
+
+### Only one bot taps at a time (queue)
+
+Every live or dry-run process takes an OS file lock on `ksbot.lock` (project folder) for the length of each cycle and releases it while it sleeps. So a manual `python -m ksbot --live --once` slips in between the supervised bot's cycles instead of colliding with it. If the lock is held, the process queues: it polls every few seconds and logs `waiting for another bot instance (pid N)` about once a minute. After `scheduling.lock_wait_minutes` (default 20) it gives up with a clear message and exit code 4. Creating `STOP` while queued exits cleanly. The OS frees the lock if a process dies, so there is no stale-lock cleanup; the lock file only records the holder's pid and start time for the message. `--observe-only` is read-only and neither takes nor waits for the lock. `supervisor.py` holds `ksbot.supervisor.lock` for its lifetime: a second supervisor refuses to start (exit code 4) and launches no bot.
 
 ## Construction flow
 

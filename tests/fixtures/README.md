@@ -47,3 +47,13 @@ screen, no tutorial hand), `training_screen_hand.png` (with the tutorial hand),
 `troop_rows_completed.png` (growth panel with a Completed troop row),
 `troop_rows_all_busy.png`. `tests/test_training_screens.py` has a test per name that skips until
 the file exists.
+
+## Real training-screen fixtures (native, from the first live test run)
+
+| Fixture | Source | Shows |
+|---|---|---|
+| `training_screen_hand_native.png` | `logs/shots/20261203-215329-training-archer-abort.png` | Veteran Archer training screen: costs all met, quantity max, tutorial hand over the `Train` label of the teal button (clock `01:27:37` visible), orange Finish with gem price 1,169 on the left |
+| `training_screen_hand_native_b.png` | `logs/shots/20261203-215330-973903-REFUSED-nav_back_arrow.png` | Same screen a moment later, hand in another spot, with the gate's red REFUSED overlay text top-left |
+| `building_menu_native_annotated.png` | `logs/shots/20261203-215325-241662-LIVE-Train.png` | Floating Details / Upgrade / Train menu beside the Range, tutorial hand on the Train hex, with the gate's green box and `LIVE Train` overlay |
+| `training_screen_hand_native_c.png` | live capture (unattended run) | Same Veteran Archer screen, hand now covers BOTH the `Train` label and the time digits; only the clock icon and the teal body stay visible. `_train_by_colour` accepts the clock icon as evidence; duration is None |
+| `building_info_sheet_hand_mill.png` | live capture (unattended run) | Building info sheet `Mill Lv. 9` (header row y~536), hand over the teal header `Upgrade` (label unreadable). Below it a GREY `Upgrade` (`145.7K/480`, Workbench furniture) which must NEVER be tapped; only the teal header button beside the title is the building's Upgrade |

@@ -7,11 +7,13 @@ from __future__ import annotations
 import logging
 import random
 import sys
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from ksbot import lock as locking
 from ksbot.config import Config
 from ksbot.state import State, TaskRecord
 from ksbot.tasks.base import Context, TaskResult
@@ -20,6 +22,7 @@ from ksbot.tasks.base import Context, TaskResult
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_PREFLIGHT = 3
+EXIT_LOCK_TIMEOUT = 4  # another bot instance held the tap lock for the whole wait
 EXIT_INTERRUPTED = 130
 
 CHUNK_SECONDS = 5.0
@@ -87,11 +90,11 @@ class Runner:
         now: Callable[[], datetime] = local_now,
         sleep: Callable[[float], None] | None = None,
         rng: random.Random | None = None,
+        lock: Any = None,
+        lock_clock: Callable[[], float] | None = None,
     ) -> None:
         if live and observe_only:
             raise ValueError("--live and --observe-only cannot be combined")
-        import time
-
         self.config, self.device, self.gate, self.tasks, self.state = config, device, gate, tasks, state
         self.screens, self.budget = screens, budget
         self.live, self.observe_only = live, observe_only
@@ -101,6 +104,9 @@ class Runner:
         self.rng = rng or random.Random()
         self._result_due: dict[str, datetime | None] = {}
         self._dry_records: dict[str, TaskRecord] = {}
+        self.lock = lock  # InstanceLock or None; only cycles that can tap (live, dry-run) take it
+        self.lock_clock = lock_clock or time.monotonic
+        self.lock_outcome: str | None = None
 
     # ------------------------------------------------------------ helpers
     def stop_requested(self) -> bool:
@@ -159,6 +165,33 @@ class Runner:
         if fg != self.config.game.package:
             self.log.warning("preflight: foreground app is %r, not the game; will wait (never starting it)", fg)
         return EXIT_OK
+
+    # ------------------------------------------------------------ tap lock
+    def _locked_cycle(self) -> Wake | None:
+        """run_cycle under the cross-process tap lock (queueing if another instance has it).
+        Released when the cycle ends or raises, so it is free while this process sleeps.
+        Observe-only is read-only and takes no lock. Sets self.lock_outcome on TIMEOUT/STOPPED."""
+        self.lock_outcome = None
+        if self.lock is None or self.observe_only:
+            return self.run_cycle()
+        outcome, holder = locking.acquire_waiting(
+            self.lock,
+            timeout_seconds=self.config.scheduling.lock_wait_minutes * 60,
+            stop=self.stop_requested, log=self.log.warning, sleep=self.sleep,
+            clock=self.lock_clock)
+        if outcome != locking.ACQUIRED:
+            self.lock_outcome = outcome
+            if outcome == locking.TIMEOUT:
+                who = holder.describe() if holder else "unknown holder"
+                msg = (f"gave up waiting for another bot instance ({who}) after "
+                       f"{self.config.scheduling.lock_wait_minutes} min; not running a cycle")
+                self.log.error(msg)
+                print(msg, file=sys.stderr)
+            return None
+        try:
+            return self.run_cycle()
+        finally:
+            self.lock.release()
 
     # ------------------------------------------------------------ cycle
     def run_cycle(self) -> Wake | None:
@@ -388,8 +421,10 @@ class Runner:
             return code
         try:
             while True:
-                wake = self.run_cycle()
+                wake = self._locked_cycle()
                 if wake is None:
+                    if self.lock_outcome == locking.TIMEOUT:
+                        return EXIT_LOCK_TIMEOUT
                     self.log.info("STOP file present: exiting")
                     return EXIT_OK
                 if once:
@@ -426,6 +461,7 @@ def build_runner(config: Config, *, live: bool, observe_only: bool) -> Runner:
     """Wire the real device, gate and tasks. Imports U1/U2 modules lazily."""
     from ksbot import screens
     from ksbot.device import AdbDevice, TapGate
+    from ksbot.lock import InstanceLock
     from ksbot.safety import Budget
     from ksbot.tasks import build_tasks
 
@@ -443,5 +479,6 @@ def build_runner(config: Config, *, live: bool, observe_only: bool) -> Runner:
         )
         tasks = build_tasks(config)
     state = State.load(config.state_path)
+    lock = None if observe_only else InstanceLock(config.lock_path, "live" if live else "dry-run")
     return Runner(config, device, gate, tasks, state, screens=screens, budget=budget,
-                  live=live, observe_only=observe_only, log=log)
+                  live=live, observe_only=observe_only, log=log, lock=lock)

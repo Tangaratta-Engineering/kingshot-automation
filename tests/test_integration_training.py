@@ -97,6 +97,23 @@ def test_shortfall_on_real_image_taps_no_train_button(tmp_path):
     assert result.status == "skipped" and ctx.state.training_idle == ["infantry"]
 
 
+def test_native_training_screen_flow_taps_train_and_records_end_time(tmp_path):
+    """Real native menu + real native training screen (tutorial hand over the label) + derived
+    in-progress frame: the Train button is tapped inside the teal button (never Finish) and the
+    countdown on the next screen becomes the end time."""
+    menu = FIX / "building_menu_native_annotated.png"
+    train = FIX / "training_screen_hand_native.png"
+    config, ctx, dev, gate, names, boxes = build(tmp_path, [PANEL, menu, train, PROG, HOME])
+    row = S.parse_troop_rows(dev.screenshot())[0]  # the idle infantry row's arrow
+    assert TroopTrainingTask(config)._train_type(ctx, "archer", row) is True
+    assert names[:3] == ["queue_arrow", "Train", "Train"], names
+    assert not FORBIDDEN & set(names)
+    x, y, w, h = boxes[2]
+    assert 370 - 6 <= x and x + w <= 655 + 6 and not (x < 351)  # right of Finish, in the teal button
+    assert inside(dev.taps[2], boxes[2]) and dev.taps[2][0] > 351
+    assert abs(ctx.state.training_end["archer"] - (T0 + timedelta(hours=1, minutes=27, seconds=33)))         <= timedelta(seconds=1)
+
+
 def test_dry_run_sends_nothing(tmp_path):
     config, ctx, dev, gate, names, boxes = build(tmp_path, HAPPY, live=False)
     result = TroopTrainingTask(config).run(ctx)
