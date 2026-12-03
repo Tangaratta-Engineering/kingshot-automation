@@ -386,3 +386,33 @@ def test_a_price_or_deny_word_next_to_reconnect_is_refused(tmp_path):
     for txt in ("Buy", "Speedup", "1,200"):
         bad = Target("nav", "reconnect_button", t.box, t.frame_id, ("Reconnect", txt))
         assert gate.tap(bad, reason="test").refused
+
+
+# ------------------------------------------------------------------ disconnect seen mid-cycle
+def _midcycle(tmp_path, monkeypatch, last_reconnect=None):
+    from ksbot import navigation
+
+    r, clock, dev, config = make(tmp_path, monkeypatch, [DISC])
+    dev.screenshot()  # the frame the failed ensure_home would have looked at
+    clock.t = T0
+
+    def boom(ctx):
+        raise navigation.GaveUp("disconnected screen")
+
+    monkeypatch.setattr(navigation, "ensure_home", boom)
+    if last_reconnect is not None:
+        r.state.last_reconnect_at = last_reconnect
+    return r, dev
+
+
+def test_disconnect_seen_mid_cycle_rechecks_in_5_minutes_not_30(tmp_path, monkeypatch):
+    r, dev = _midcycle(tmp_path, monkeypatch)
+    w = r._return_home(r._context())
+    assert w.at == T0 + 5 * MIN
+    assert r.state.disconnect_first_seen == T0 and dev.taps == []
+
+
+def test_kicked_straight_back_mid_cycle_uses_the_backoff_ladder(tmp_path, monkeypatch):
+    r, dev = _midcycle(tmp_path, monkeypatch, last_reconnect=T0 - 2 * MIN)
+    w = r._return_home(r._context())
+    assert w.at == T0 + 15 * MIN and dev.taps == [] and r.state.reconnect_step == 1

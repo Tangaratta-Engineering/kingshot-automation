@@ -269,6 +269,14 @@ class Runner:
             return Wake(now + fallback, "dry-run: not home")
         except navigation.NavigationError as e:
             self.log.warning("could not return to the city before running tasks: %s", e)
+            if "disconnected" in str(e).lower():
+                # The disconnect screen showed up mid-cycle (e.g. we were kicked straight back
+                # out after a reconnect): hand it to the reconnect rules (5 min wait, kick
+                # backoff ladder) instead of the generic 30-minute fallback.
+                frame = getattr(self.device, "last_frame", None)
+                if frame is not None:
+                    at, reason = self.reconnector.handle(frame, now)
+                    return Wake(at, reason)
             self._failure_shot("not-home")
             return Wake(now + fallback, "could not return home, fallback recheck")
         except Exception as e:  # noqa: BLE001
