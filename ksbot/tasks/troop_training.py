@@ -1,0 +1,290 @@
+"""Troop training task: keep the Infantry / Cavalry / Archer training queues busy.
+
+Flow per cycle: open the growth panel and read the Troops Training rows (recording each busy
+row's end time). For each enabled type, in order infantry, cavalry, archer, whose row is
+Idle or Completed (Completed only shows the last finished batch, so it is treated exactly
+like Idle): tap its arrow, which moves the camera to the building and shows a floating
+Details / Upgrade / Train menu; tap its Train hex; on the training screen check the costs
+(a shortfall means skip, never buy) and tap the teal Train button; then read the countdown
+on the in-progress screen as the end time. Each attempt starts from a freshly read panel
+because targets are only valid for the frame they were found in.
+
+Only the button named "Train" (the hex and the training screen's button) is ever tapped,
+plus navigation targets. Upgrade, Details, Finish, Speedups, Use and Replenish All are
+refused by `_tap` even if a buggy parser returned them, before the gate is asked. Anything
+unexpected after a tap (unknown screen, a dialog, the wrong troop type, unreadable costs)
+aborts that type touching nothing but navigation.ensure_home.
+
+The screens module owns the new Screen members and parsers; they are looked up lazily so
+this module imports before they exist.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from ksbot import navigation, screens
+from ksbot.model import Frame, Target
+from ksbot.navigation import DryRunStop, NavigationError
+from ksbot.state import State
+from ksbot.tasks.base import Context, TaskResult
+
+log = logging.getLogger("ksbot.troop_training")
+
+TROOP_TYPES = ("infantry", "cavalry", "archer")
+FILLABLE = ("idle", "completed")
+ALLOWED_BUTTONS = frozenset({"Train"})
+GRACE_SECONDS = 3.0
+
+_AFTER_ARROW = ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS", "GET_MORE", "HOME",
+                "HOME_PANEL_OPEN", "UNKNOWN")
+_AFTER_TRAIN = ("TRAINING", "TRAINING_IN_PROGRESS", "BUILDING_MENU", "GET_MORE", "HOME",
+                "HOME_PANEL_OPEN", "UNKNOWN")
+
+
+def _screens(*names: str) -> set:
+    """Screen members by name; names the screens module does not have yet are dropped."""
+    found = (getattr(screens.Screen, n, None) for n in names)
+    return {s for s in found if s is not None}
+
+
+class TroopTrainingTask:
+    name = "troop_training"
+
+    def __init__(self, config) -> None:
+        self.config = config
+
+    # ------------------------------------------------------------ config
+    def _enabled_types(self) -> list[str]:
+        cfg = self.config.tasks.troop_training
+        return [t for t in TROOP_TYPES if getattr(cfg, t)]
+
+    # ------------------------------------------------------------ scheduling
+    def next_due(self, state: State, now: datetime) -> datetime | None:
+        return self._due(state, state.task(self.name).last_run, now)
+
+    def _due(self, state: State, last_run: datetime | None, now: datetime) -> datetime | None:
+        if last_run is None:
+            return now  # never ran: look at the panel; observed end times say nothing about idle rows
+        enabled = set(self._enabled_types())
+        candidates = [end for troop, end in state.training_end.items() if troop in enabled]
+        if any(t in enabled for t in state.training_idle):
+            fallback = timedelta(minutes=self.config.scheduling.fallback_recheck_minutes)
+            candidates.append(last_run + fallback)  # idle but unfillable: slow retry, no hammering
+        return min(candidates) if candidates else None
+
+    # ------------------------------------------------------------ run
+    def run(self, ctx: Context) -> TaskResult:
+        progress = _Progress()
+        try:
+            return self._run(ctx, progress)
+        except DryRunStop as e:
+            return TaskResult("dry_run_stopped", None, str(e))
+        except NavigationError as e:
+            ctx.log.warning("troop training aborted: %s", e)
+            self._save_shot(ctx, "training-aborted")
+            if not isinstance(e, navigation.GaveUp):
+                try:
+                    navigation.ensure_home(ctx)
+                except (NavigationError, DryRunStop) as e2:
+                    ctx.log.warning("troop training: could not get back home: %s", e2)
+            return TaskResult("aborted", None, f"{e}; {progress.notes()}".strip("; "))
+
+    def _run(self, ctx: Context, progress: "_Progress") -> TaskResult:
+        enabled = self._enabled_types()
+        if not enabled:
+            return TaskResult("skipped", None, "no troop types enabled")
+        rows = self._read_panel(ctx, progress)
+        if not rows:
+            self._save_shot(ctx, "training-no-rows")
+            self._close(ctx)
+            return TaskResult("failed", None, "no Troops Training rows read (screenshot saved)")
+
+        fresh = True  # `rows` was read after the last navigation, so its targets are usable
+        attempts = max(1, self.config.tasks.troop_training.max_attempts_per_type)
+        for troop in enabled:
+            for attempt in range(1, attempts + 1):
+                row = progress.rows.get(troop)
+                if row is None or row.state not in FILLABLE:
+                    ctx.log.info("%s: %s; nothing to do", troop,
+                                 "no row read" if row is None else f"row is {row.state}")
+                    break
+                if not fresh:
+                    self._read_panel(ctx, progress)
+                    row = progress.rows.get(troop)
+                    if row is None or row.state not in FILLABLE:
+                        ctx.log.info("%s: no longer idle after re-reading the panel", troop)
+                        break
+                fresh = False
+                if self._train_type(ctx, troop, row):
+                    progress.filled.append(troop)
+                    break
+
+        left = [t for t in enabled
+                if t not in progress.filled and progress.rows.get(t) is not None
+                and progress.rows[t].state in FILLABLE]
+        ctx.state.training_idle = left
+        self._close(ctx)
+        done = ctx.now()
+        status = "ok" if not left else "skipped"
+        return TaskResult(status, self._due(ctx.state, done, done), progress.notes(left))
+
+    # ------------------------------------------------------------ panel
+    def _read_panel(self, ctx: Context, progress: "_Progress") -> list:
+        frame = navigation.open_building_panel(ctx)
+        rows = screens.parse_troop_rows(frame) or []
+        progress.rows = {r.troop: r for r in rows if r.troop in TROOP_TYPES}
+        for t in list(progress.filled):  # the fresh read confirms (or not) each earlier fill
+            if t in progress.rows and progress.rows[t].state in FILLABLE:
+                ctx.log.warning("%s: Train was tapped but the panel does not show it busy", t)
+                progress.filled.remove(t)
+        self._record(ctx, rows)
+        return rows
+
+    def _record(self, ctx: Context, rows: list) -> None:
+        st, now = ctx.state, ctx.now()
+        for row in rows:
+            if row.troop not in TROOP_TYPES:
+                ctx.log.info("troop row %s: unknown type (%s); not touching it", row.index, row.label)
+            elif row.state == "busy":
+                if row.remaining is not None:
+                    st.training_end[row.troop] = now + row.remaining
+                    ctx.log.info("%s busy, ends %s", row.troop,
+                                 st.training_end[row.troop].strftime("%H:%M:%S"))
+                else:
+                    ctx.log.info("%s busy, timer not read", row.troop)
+            elif row.state in FILLABLE:
+                st.training_end.pop(row.troop, None)
+                ctx.log.info("%s %s (%s)", row.troop, row.state, row.label)
+            else:
+                ctx.log.info("%s in an unknown state (%s); not touching it", row.troop, row.label)
+
+    def _close(self, ctx: Context) -> None:
+        try:
+            navigation.ensure_home(ctx)
+        except DryRunStop as e:
+            ctx.log.info("%s", e)  # reading finished; only the closing tap was simulated
+
+    # ------------------------------------------------------------ one troop type
+    def _train_type(self, ctx: Context, troop: str, row) -> bool:
+        """Arrow -> floating menu -> Train -> training screen -> Train. True = training started
+        (or was already running) and its end time recorded; always ends back home."""
+        if row.arrow is None:
+            ctx.log.warning("%s: no arrow found; skipping", troop)
+            return False
+        self._tap(ctx, row.arrow, f"queue arrow, {troop}")
+        frame, screen = self._resolve(ctx, _AFTER_ARROW, ("BUILDING_MENU", "TRAINING",
+                                                          "TRAINING_IN_PROGRESS"))
+        if screen in _screens("BUILDING_MENU"):
+            menu = screens.parse_building_menu(frame)
+            if menu is None or menu.train_button is None:
+                return self._abort(ctx, troop, "building menu without a usable Train button")
+            ctx.log.info("%s: building menu %r, tapping Train", troop, getattr(menu, "title", ""))
+            self._tap(ctx, menu.train_button, f"Train hex, {troop}")
+            frame, screen = self._resolve(ctx, _AFTER_TRAIN, ("TRAINING", "TRAINING_IN_PROGRESS"))
+
+        tapped = False
+        duration: timedelta | None = None
+        if screen in _screens("TRAINING"):
+            info = screens.parse_training_screen(frame)
+            problem = self._training_problem(troop, info)
+            if problem:
+                return self._abort(ctx, troop, problem)
+            duration = info.train_duration
+            ctx.log.info("%s: training %r, takes %s, quantity %s, label seen %s", troop, info.title,
+                         duration, info.quantity, info.label_seen)
+            self._tap(ctx, info.train_button, f"Train, {troop}")
+            tapped = True
+            frame, screen = self._resolve(ctx, _AFTER_TRAIN, ("TRAINING_IN_PROGRESS",))
+
+        if screen in _screens("TRAINING_IN_PROGRESS"):
+            prog = screens.parse_training_in_progress(frame)
+            remaining = getattr(prog, "remaining", None)
+            if remaining is None and tapped:
+                remaining = duration  # countdown unreadable: the button's duration is the estimate
+            if remaining is not None:
+                ctx.state.training_end[troop] = ctx.now() + remaining
+            ctx.log.info("%s: training %s, ends %s", troop,
+                         "started" if tapped else "was already running",
+                         ctx.state.training_end[troop].strftime("%H:%M:%S")
+                         if remaining is not None else "(time not read)")
+            self._close(ctx)
+            return True
+        return self._abort(ctx, troop, f"unexpected screen {getattr(screen, 'name', screen)} "
+                           f"({'after Train' if tapped else 'on the way to Train'}); "
+                           "not touching anything unrecognised")
+
+    @staticmethod
+    def _training_problem(troop: str, info) -> str | None:
+        """Why we must not press Train on this training screen, or None when it is fine."""
+        if info is None:
+            return "training screen not parsed"
+        if info.troop in TROOP_TYPES and info.troop != troop:
+            return f"training screen is for {info.troop}, not {troop}"
+        if info.shortfall:
+            return "resource shortfall (not buying or replenishing)"
+        if not info.costs:
+            return "no resource costs read (unreadable is unsafe)"
+        if info.quantity == 0:
+            return "quantity is 0"
+        if info.train_button is None:
+            return "no usable Train button"
+        return None
+
+    def _abort(self, ctx: Context, troop: str, why: str) -> bool:
+        ctx.log.warning("%s aborted: %s", troop, why)
+        self._save_shot(ctx, f"training-{troop}-abort")
+        navigation.ensure_home(ctx)
+        return False
+
+    # ------------------------------------------------------------ helpers
+    def _tap(self, ctx: Context, target: Target | None, reason: str) -> None:
+        """The only tap path of this task. Buttons other than Train never get through."""
+        if target is not None:
+            if target.kind == "button":
+                if target.name not in ALLOWED_BUTTONS:
+                    raise NavigationError(f"refused: troop training never taps button "
+                                          f"{target.name!r} ({reason})")
+            elif target.kind != "nav":
+                raise NavigationError(f"refused: unknown target kind {target.kind!r} ({reason})")
+        navigation.tap(ctx, target, reason)
+
+    def _resolve(self, ctx: Context, expected: tuple, definitive: tuple) -> tuple[Frame, object]:
+        """wait_for, plus one patient re-check when the settled screen is not a real answer yet."""
+        exp, defn = _screens(*expected), _screens(*definitive)
+        frame, screen = navigation.wait_for(ctx, exp)
+        if screen not in defn:
+            ctx.sleep(GRACE_SECONDS)
+            frame2, screen2 = navigation.screenshot_and_identify(ctx)
+            if screen2 in defn:
+                return frame2, screen2
+        return frame, screen
+
+    def _save_shot(self, ctx: Context, tag: str) -> None:
+        try:
+            import cv2
+
+            frame = getattr(ctx.device, "last_frame", None)
+            if frame is None:
+                return
+            d = self.config.shots_dir
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{ctx.now().strftime('%Y%m%d-%H%M%S')}-{tag}.png"
+            cv2.imwrite(str(path), frame.image)
+            ctx.log.info("saved screenshot %s", path)
+        except Exception:  # noqa: BLE001 - best effort
+            ctx.log.debug("could not save screenshot", exc_info=True)
+
+
+class _Progress:
+    def __init__(self) -> None:
+        self.filled: list[str] = []
+        self.rows: dict[str, object] = {}
+
+    def notes(self, left: list[str] | None = None) -> str:
+        parts = []
+        if self.filled:
+            parts.append(f"started training {self.filled}")
+        if left:
+            parts.append(f"could not fill {left}")
+        return "; ".join(parts)
