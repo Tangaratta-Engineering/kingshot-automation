@@ -80,7 +80,7 @@ def test_existing_fixtures_identify_as_before(name):
 
 
 def test_every_native_fixture_is_covered_by_the_regression_table():
-    on_disk = {p.stem for p in FIX.glob("*.png")}
+    on_disk = {p.stem for p in FIX.glob("*.png") if not p.stem.startswith("tech_")}  # see test_tech_native.py
     new = {"world_map", "world_map_annotated", "training_screen_hand_native",
            "training_screen_hand_native_b", "building_menu_native_annotated",
            "training_screen_hand_native_c", "building_info_sheet_hand_mill",

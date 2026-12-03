@@ -40,7 +40,8 @@ AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
 GRACE_SECONDS = 3.0
 ALLOWED_BUTTONS = frozenset({"Upgrade", "Replenish All"})
 # targets that belong to other tasks (Research / tech tree, troop collection, reconnect)
-FORBIDDEN_NAV = frozenset({"menu_research_hex", "tech_node", "research_help", "reconnect_button"})
+FORBIDDEN_NAV = frozenset({"menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
+                           "reconnect_button"})
 
 
 class ConstructionTask:

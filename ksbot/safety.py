@@ -19,7 +19,7 @@ NAV_TARGETS = frozenset({
     "alliance_war_tile", "war_rally_tab", "queue_check", "menu_upgrade_hex", "reconnect_button", "dismiss_hand", "building_at_camera", "auto_join_button", "dialog_close_x", "back_arrow", "world_town_button",
     # tech research only: the Academy menu's Research hex, a node of the Growth tree, and the
     # teal Help button of the research-in-progress bar (never the red "-" cancel button)
-    "menu_research_hex", "tech_node", "research_help",
+    "menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
 })
 
 # Matched case-insensitively against every token. Leading \b on short words avoids

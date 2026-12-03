@@ -36,7 +36,7 @@ FILLABLE = ("idle", "completed")
 ALLOWED_BUTTONS = frozenset({"Train"})
 # construction-only (Upgrade hex of the same menu, tutorial-hand dismissal) or reconnect-only targets
 FORBIDDEN_NAV = frozenset({"menu_upgrade_hex", "dismiss_hand", "reconnect_button",
-                           "menu_research_hex", "tech_node", "research_help"})
+                           "menu_research_hex", "tech_node", "research_help", "tech_growth_tab"})
 GRACE_SECONDS = 3.0
 
 _AFTER_ARROW = ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS", "GET_MORE", "HOME",

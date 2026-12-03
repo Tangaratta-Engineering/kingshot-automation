@@ -524,7 +524,7 @@ def test_observe_records_the_tech_row_timer(tmp_path):
 
 # ------------------------------------------------------------------ other tasks refuse the new targets
 
-NEW_NAV = ("menu_research_hex", "tech_node", "research_help")
+NEW_NAV = ("menu_research_hex", "tech_node", "research_help", "tech_growth_tab")
 
 
 @pytest.mark.parametrize("name", NEW_NAV)
@@ -541,7 +541,7 @@ def test_troop_training_refuses_the_tech_nav_targets(tmp_path, name):
 
 @pytest.mark.parametrize("target", [
     Target("nav", "menu_research_hex", BOX_HEX, 1), Target("nav", "tech_node", BOX_HEX, 1),
-    Target("nav", "research_help", BOX_HELP, 1),
+    Target("nav", "research_help", BOX_HELP, 1), Target("nav", "tech_growth_tab", BOX_HELP, 1),
     Target("button", "Research", BOX_RESEARCH, 1, ("Research",)),
     Target("button", "Train", BOX_RESEARCH, 1, ("Train",)),
     Target("button", "Finish", BOX_RESEARCH, 1, ("Finish",)),

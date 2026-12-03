@@ -35,7 +35,7 @@ log = logging.getLogger("ksbot.tech_research")
 ALLOWED_BUTTONS = frozenset({"Research"})
 ALLOWED_NAV = frozenset({
     "panel_open_tab", "panel_close_tab", "panel_town_tab", "queue_arrow", "queue_check",
-    "building_at_camera", "menu_research_hex", "tech_node", "research_help", "dialog_close_x",
+    "building_at_camera", "menu_research_hex", "tech_node", "research_help", "tech_growth_tab", "dialog_close_x",
     "back_arrow",
 })
 GRACE_SECONDS = 3.0
@@ -187,6 +187,13 @@ class TechResearchTask:
         if screen != Screen.TECH_TREE:
             return self._abort(ctx, f"expected the Tech Research tree, saw {screen.name}; "
                                "not touching anything unrecognised")
+        tab = screens.find_growth_tab(frame)
+        if tab is not None:  # the game opened on the last viewed tab (Economy / Battle)
+            ctx.log.info("tech research: tree opened on another tab; tapping Growth once")
+            self._tap(ctx, tab, "Growth tab")
+            frame, screen = self._resolve(ctx, {Screen.TECH_TREE, Screen.UNKNOWN}, {Screen.TECH_TREE})
+            if screen != Screen.TECH_TREE or screens.find_growth_tab(frame) is not None:
+                return self._abort(ctx, "the Growth tab did not open; not tapping again")
         return self._research_from_tree(ctx, frame)
 
     def _research_from_tree(self, ctx: Context, frame: Frame) -> bool:

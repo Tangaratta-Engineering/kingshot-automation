@@ -80,25 +80,37 @@ def test_derived_tech_fixtures_identify(name, expected):
     assert S.identify(derived(name)) is expected
 
 
-@pytest.mark.parametrize("path", sorted(p for p in FIX.glob("*.png"))
+@pytest.mark.parametrize("path", sorted(p for p in FIX.glob("*.png") if not p.name.startswith("tech_"))
                          + sorted(p for p in DERIVED.glob("*.png") if not p.name.startswith("tech_")),
                          ids=lambda p: p.name)
 def test_no_other_fixture_is_mistaken_for_the_tech_screens(path):
     assert S.identify(frame(load_img(path))) not in (Screen.TECH_TREE, Screen.TECH_NODE_POPUP)
 
 
-def test_other_tab_selected_is_not_the_growth_tree():
+def test_other_tab_selected_is_still_the_tree_but_has_no_nodes_and_offers_the_growth_tab():
     img = derived_img("tech_tree").copy()
     tan = img[112, 270].copy()
     cream = img[112, 60].copy()
-    img[84:150, 35:260] = tan  # Growth tab now tan ...
-    img[84:150, 262:470] = cream  # ... Economy tab cream
-    assert S.identify(frame(img)) is Screen.UNKNOWN
-    assert S.find_tech_nodes(frame(img)) == []
+    img[100:130, 55:85] = tan  # the tab-colour patch left of "Growth" turns tan ...
+    img[100:130, 268:296] = cream  # ... and the one left of "Economy" turns cream
+    f = frame(img)
+    assert S.identify(f) is Screen.TECH_TREE
+    assert S.selected_tab(img, ocr(img)) == "economy"
+    assert S.find_tech_nodes(f) == []  # node selection is Growth-only
+    tab = S.find_growth_tab(f)
+    assert tab.name == "tech_growth_tab" and tab.box[0] < 140 < tab.box[0] + tab.box[2]
+    assert not boxes_overlap(tab.box, find_text(ocr(img), r"^economy$")[0].box)
+
+
+def test_growth_tab_not_offered_when_growth_is_selected_or_off_the_tree():
+    assert S.find_growth_tab(derived("tech_tree")) is None
+    assert S.selected_tab(derived_img("tech_tree"), ocr(derived_img("tech_tree"))) == "growth"
+    for name in ("tech_node_popup", "tech_panel_idle", "tech_academy_menu"):
+        assert S.find_growth_tab(derived(name)) is None
 
 
 def test_new_nav_targets_and_research_button_are_allowlisted_only_by_name():
-    assert {"menu_research_hex", "tech_node", "research_help"} <= NAV_TARGETS
+    assert {"menu_research_hex", "tech_node", "research_help", "tech_growth_tab"} <= NAV_TARGETS
     assert "Research" in BUTTON_ALLOWLIST and canonical_label("Research") == "Research"
     for bad in ("Finish", "Speedups", "Cancel", "-", "Researching", "Help"):
         assert bad not in BUTTON_ALLOWLIST
@@ -411,7 +423,8 @@ def test_swipe_refused_on_derived_non_tree_screens(tmp_path, name):
     assert out.refused and "tech tree" in out.refused and dev.swipes == []
 
 
-@pytest.mark.parametrize("path", sorted(FIX.glob("*.png")), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted(p for p in FIX.glob("*.png") if not p.name.startswith("tech_t")),
+                         ids=lambda p: p.name)
 def test_swipe_refused_on_every_native_fixture(tmp_path, path):
     dev, gate = real_gate(tmp_path, load_img(path))
     dev.screenshot()

@@ -85,7 +85,7 @@ Tap budget: a full 3-type cycle costs about 5-6 taps per type (arrow, Train hex,
 
 1. Open the growth panel and read the **Tech Research** row. Busy gives an end time (`research_end` in `state.json`, also recorded by `--observe-only`). Idle: tap its arrow. Completed: collect first through the tick hex and, in the plain city view, the building at the camera (once), like troop training.
 2. The camera moves to the Academy and shows the floating Details / Upgrade / **Research** menu: tap the Research hex (nav target `menu_research_hex`, this task only).
-3. On the Growth tree (title "Tech Research" with the Growth tab selected; other tabs read as unknown) pick the **first available node, top to bottom, left to right**: skip `MAX`, locked (grey hex) and cut-off nodes. Tap it (nav `tech_node`).
+3. The game opens the tree on the last viewed tab. If that is Economy or Battle, tap the **Growth tab** once (nav `tech_growth_tab`, offered only on a tree whose selected tab is not Growth), re-read, and abort if it did not open. On the Growth tree pick the **first available node, top to bottom, left to right**: skip `MAX`, locked (grey hex) and cut-off nodes. Tap it (nav `tech_node`).
 4. On the node popup: if any cost is short (or red, or unreadable) or there is no teal Research button, close the popup (its X, else Android BACK) and try the next node; never buy, never gems. Otherwise tap the teal **Research** button (the only allowlisted `Research`; found by label or by colour + clock beside the orange Finish).
 5. Read the countdown on the in-progress bar as the end time, then tap its teal **Help** button once (nav `research_help`) when `tap_help` is true.
 6. If nothing is available on screen: a **bounded swipe** (see below), rescan, at most `max_swipes` times, then give up with the log line `no research available`.
@@ -129,7 +129,7 @@ python kingshot.py shot troop_rows_completed # panel with a Completed (green tic
 python kingshot.py shot troop_rows_all_busy  # panel with all three troop rows busy
 ```
 
-Tech Research needs NATIVE captures (720x1280), see `tests/fixtures/README.md` for the list (`tech_panel_idle`, `tech_academy_menu`, `tech_tree`, `tech_tree_scrolled`, `tech_node_popup`, `tech_node_popup_short`, `tech_tree_in_progress`, `tech_row_completed`, ...). Until they exist its tests run on derived fixtures and the native ones skip.
+Native captures now exist for the panel row (idle / busy), the blocked and available node popups, the Growth tree (top and scrolled) and the Economy tree with the in-progress bar (`tests/fixtures/tech_*_native.png`, tests in `tests/test_tech_native.py`). A node popup with a requirement row (for example `Academy Lv. 12` with a teal **Go** button) has no Research button, so the node is closed and skipped; Go is never a target. Still missing natively: Academy menu without the hand, a Completed row, a short-cost popup. Tech Research needs NATIVE captures (720x1280), see `tests/fixtures/README.md` for the list (`tech_panel_idle`, `tech_academy_menu`, `tech_tree`, `tech_tree_scrolled`, `tech_node_popup`, `tech_node_popup_short`, `tech_tree_in_progress`, `tech_row_completed`, ...). Until they exist its tests run on derived fixtures and the native ones skip.
 
 ## Where things go
 

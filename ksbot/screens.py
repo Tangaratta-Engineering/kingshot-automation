@@ -1278,25 +1278,41 @@ def parse_training_in_progress(frame: Frame) -> TrainingProgress | None:
 _TECH_BADGE = re.compile(r"^(?:m[a4]x|(\d{1,2})/(\d{1,2}))$", re.IGNORECASE)
 
 
-def _growth_tab_selected(image: np.ndarray, tokens: list[OcrToken]) -> bool:
-    """The selected tab is cream (low saturation, bright); the others are tan (S ~100)."""
-    tab = _first(tokens, r"^growth$", R.TECH_TABS_ROW)
-    if tab is None:
-        return False
-    px, py = tab.box[0] - 24, tab.center[1] - 4
-    if px < 0 or py < 0:
-        return False
-    hsv = cv2.cvtColor(image[py:py + 8, px:px + 16], cv2.COLOR_BGR2HSV)
-    return float(np.median(hsv[..., 1])) < 50 and float(np.median(hsv[..., 2])) > 220
+def selected_tab(image: np.ndarray, tokens: list[OcrToken]) -> str | None:
+    """Which tree tab is selected ("growth" | "economy" | "battle"), or None. The selected tab
+    is cream (low saturation, bright); the others are tan (S ~100). The game remembers the
+    last viewed tab, so the tree can open on any of them."""
+    found = []
+    for tok in find_text(tokens, r"^(growth|economy|battle)$", R.TECH_TABS_ROW):
+        px, py = tok.box[0] - 24, tok.center[1] - 4
+        if px < 0 or py < 0:
+            continue
+        hsv = cv2.cvtColor(image[py:py + 8, px:px + 16], cv2.COLOR_BGR2HSV)
+        if float(np.median(hsv[..., 1])) < 50 and float(np.median(hsv[..., 2])) > 220:
+            found.append(tok.compact)
+    return found[0] if len(found) == 1 else None
 
 
 def _tech_tree_anchor(image: np.ndarray, tokens: list[OcrToken]) -> bool:
-    """Title "Tech Research" in the header band, at least Growth + one other tab label, and the
-    Growth tab selected (other trees are out of scope and read as UNKNOWN)."""
+    """Title "Tech Research" in the header band, at least two tab labels (Growth among them)
+    and exactly one tab selected, whichever it is."""
     if not _has(tokens, r"^techresearch$", R.TECH_TITLE_BAND):
         return False
     tabs = {t.compact for t in find_text(tokens, r"^(growth|economy|battle)$", R.TECH_TABS_ROW)}
-    return "growth" in tabs and len(tabs) >= 2 and _growth_tab_selected(image, tokens)
+    return "growth" in tabs and len(tabs) >= 2 and selected_tab(image, tokens) is not None
+
+
+def find_growth_tab(frame: Frame) -> Target | None:
+    """The Growth tab (nav "tech_growth_tab"), offered ONLY on a tech-tree screen whose selected
+    tab is another one (the game opens on the last viewed tab). Box = the tab body around its
+    label, clear of the Economy tab."""
+    tokens = ocr(frame.image)
+    if not _tech_tree_anchor(frame.image, tokens) or selected_tab(frame.image, tokens) == "growth":
+        return None
+    tok = _first(tokens, r"^growth$", R.TECH_TABS_ROW)
+    cx = tok.center[0]
+    box = (max(0, cx - 80), 90, 160, 55)
+    return Target("nav", "tech_growth_tab", box, frame.id, (tok.text,), float(tok.score))
 
 
 def _tech_popup_anchor(tokens: list[OcrToken]) -> OcrToken | None:
@@ -1329,8 +1345,8 @@ def find_tech_nodes(frame: Frame) -> list[TechNode]:
     teal fill (greyed out), "max" when the badge says MAX (or n >= m), "partial" when the hex is
     cut off by the tab row or the bottom bar. Only "available" nodes carry a tap target."""
     tokens = ocr(frame.image)
-    if not _tech_tree_anchor(frame.image, tokens):
-        return []
+    if not _tech_tree_anchor(frame.image, tokens) or selected_tab(frame.image, tokens) != "growth":
+        return []  # node selection is Growth-only
     limit = R.TECH_BAR_AREA[1] if _tech_bar_visible(tokens) else R.TECH_TREE_BOTTOM
     hsv = cv2.cvtColor(frame.image, cv2.COLOR_BGR2HSV)
     nodes: list[tuple[tuple[int, int], TechNode]] = []
@@ -1436,14 +1452,17 @@ def parse_tech_popup(frame: Frame) -> TechPopup | None:
     hdr = _tech_popup_anchor(tokens)
     if hdr is None:
         return None
-    title_toks = [t for t in tokens if R.TECH_POPUP_TITLE[1] <= t.center[1]
-                  < R.TECH_POPUP_TITLE[1] + R.TECH_POPUP_TITLE[3] and t.center[0] > R.TECH_POPUP_TITLE[0]
-                  and t.center[0] < R.TECH_POPUP_TITLE[0] + R.TECH_POPUP_TITLE[2]
+    # The popup is centred vertically, so the title row moves with its height: it is the big
+    # text between the top of the screen and the "Level:" line (the description lies below).
+    level = _first(tokens, r"^level", R.TECH_POPUP_HEADER) or _first(tokens, r"^level")
+    ty1 = level.center[1] - 150 if level is not None else R.TECH_POPUP_TITLE[1] + R.TECH_POPUP_TITLE[3]
+    band = (R.TECH_POPUP_TITLE[0], 120, R.TECH_POPUP_TITLE[2], max(60, ty1 - 120))
+    title_toks = [t for t in tokens if _inside_box(t.center, band)
                   and re.search(r"[a-z]{3}", t.text, re.IGNORECASE)]
     if title_toks:
         title = max(title_toks, key=lambda t: t.box[2] * t.box[3]).text
     else:
-        found = [t for t in ocr_crop(frame.image, R.TECH_POPUP_TITLE) if t.box[2] * t.box[3] > 300]
+        found = [t for t in ocr_crop(frame.image, band) if re.search(r"[a-z]{3}", t.text, re.IGNORECASE)]
         title = max(found, key=lambda t: t.box[2] * t.box[3]).text if found else ""
     cost_region = (40, hdr.center[1] + 10, 640, 230)
     costs, shortfall = _parse_costs(frame, tokens, cost_region)

@@ -66,6 +66,8 @@ the file exists.
 
 ## Tech Research fixtures
 
+Native (user captures, 2026-12-04): `tech_panel_idle_native.png` (row Idle), `tech_panel_busy_native.png` (row `Camp Expansion III` 00:27:43), `tech_popup_blocked_native.png` (`Ward Expansion III`: costs met, requirement `Academy Lv. 12` with a red X and a teal **Go** button, no Research / Finish, `Time:00:37:10`), `tech_popup_available_native.png` (`Wood Gathering I`: Finish 9 gems FORBIDDEN, teal Research 00:00:37), `tech_tree_top_native.png` (Growth, six MAX nodes), `tech_tree_scrolled_native.png` (Growth tier III: Ward / Camp / Tool Enhancement available, Bandaging / Trainer locked grey), `tech_tree_economy_in_progress_native.png` (ECONOMY tab, bar: `Wood Gathering I`, 00:00:27, red "-" cancel, teal Help). Still missing natively: Academy menu without the hand, a Completed Tech Research row, a short-cost popup.
+
 Derived (layout-only, NOT native) from the user's screenshots `user_screenshots/Tech_Research*.png` by `tools/make_tech_fixtures.py` (cropped to the game area, resized to 720x1280; see `derived/README.md`): `derived/tech_panel_idle.png`, `derived/tech_academy_menu.png`, `derived/tech_tree.png`, `derived/tech_node_popup.png`, `derived/tech_tree_in_progress.png`. `tests/test_tech_screens.py` runs on them and the tests that need a native capture skip until it exists.
 
 ### Native captures to take for Tech Research (`python kingshot.py shot <name>`, copy to `tests/fixtures/<name>.png`)
