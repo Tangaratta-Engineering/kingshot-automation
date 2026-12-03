@@ -116,7 +116,7 @@ class TroopTrainingTask:
                         ctx.log.info("%s: no longer idle after re-reading the panel", troop)
                         break
                 fresh = False
-                if self._train_type(ctx, troop, row):
+                if self._train_type(ctx, troop, row, progress):
                     progress.filled.append(troop)
                     break
 
@@ -166,15 +166,45 @@ class TroopTrainingTask:
             ctx.log.info("%s", e)  # reading finished; only the closing tap was simulated
 
     # ------------------------------------------------------------ one troop type
-    def _train_type(self, ctx: Context, troop: str, row) -> bool:
-        """Arrow -> floating menu -> Train -> training screen -> Train. True = training started
-        (or was already running) and its end time recorded; always ends back home."""
+    def _train_type(self, ctx: Context, troop: str, row, progress: "_Progress | None" = None
+                    ) -> bool:
+        """[Completed: tick -> collect] -> arrow -> floating menu -> Train -> training screen ->
+        Train. True = training started (or was already running) and its end time recorded;
+        always ends back home."""
+        progress = progress or _Progress()
+        check = getattr(row, "check", None)
+        if row.state == "completed" and check is not None:
+            if troop in progress.collected:
+                ctx.log.info("%s: already collected once this cycle; not tapping again", troop)
+                return False
+            progress.collected.add(troop)
+            self._tap(ctx, check, f"collect completed troops, {troop}")
+            frame, screen = self._resolve(ctx, _AFTER_ARROW + ("TRAINING_IN_PROGRESS",),
+                                          ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS",
+                                           "HOME_PANEL_OPEN"))
+            if screen in _screens("HOME_PANEL_OPEN", "HOME"):
+                self._read_panel(ctx, progress)  # re-opens the panel if the screen changed
+                row = progress.rows.get(troop)
+                if row is None or row.state != "idle" or row.arrow is None:
+                    return self._abort(ctx, troop, "row is not Idle after collecting "
+                                       f"({getattr(row, 'state', 'no row')}); not tapping again")
+                return self._from_arrow(ctx, troop, row)
+            if screen not in _screens("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS"):
+                return self._abort(ctx, troop, f"unexpected screen {getattr(screen, 'name', screen)}"
+                                   " after collecting; not touching anything unrecognised")
+            return self._continue(ctx, troop, frame, screen)
+        return self._from_arrow(ctx, troop, row)
+
+    def _from_arrow(self, ctx: Context, troop: str, row) -> bool:
         if row.arrow is None:
             ctx.log.warning("%s: no arrow found; skipping", troop)
             return False
         self._tap(ctx, row.arrow, f"queue arrow, {troop}")
         frame, screen = self._resolve(ctx, _AFTER_ARROW, ("BUILDING_MENU", "TRAINING",
                                                           "TRAINING_IN_PROGRESS"))
+        return self._continue(ctx, troop, frame, screen)
+
+    def _continue(self, ctx: Context, troop: str, frame: Frame, screen) -> bool:
         if screen in _screens("BUILDING_MENU"):
             menu = screens.parse_building_menu(frame)
             if menu is None or menu.train_button is None:
@@ -279,6 +309,7 @@ class TroopTrainingTask:
 class _Progress:
     def __init__(self) -> None:
         self.filled: list[str] = []
+        self.collected: set[str] = set()  # types whose Completed tick was tapped this cycle
         self.rows: dict[str, object] = {}
 
     def notes(self, left: list[str] | None = None) -> str:

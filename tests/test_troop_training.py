@@ -32,6 +32,7 @@ class TroopRow:
     label: str = ""
     remaining: timedelta | None = None
     arrow: Target | None = None
+    check: Target | None = None
 
 
 @dataclass
@@ -117,6 +118,7 @@ PANELS = {
     25: ("busy", "busy", "idle"),
     26: ("busy", "idle", "busy"),
     27: ("idle", "unknown", "busy"),
+    28: ("completed", "busy", "busy"),  # real-parser shape: tick button (check), no arrow
 }
 SCREEN_NAME = {HOME: "HOME", UNKNOWN: "UNKNOWN", GET_MORE: "GET_MORE", MENU: "BUILDING_MENU",
                TRAIN: "TRAINING", TRAIN_SHORT: "TRAINING", PROG: "TRAINING_IN_PROGRESS",
@@ -140,8 +142,11 @@ def install(monkeypatch, *, hex_button=None, training=None, progress=None):
     def rows(f):
         out = []
         for i, (troop, st) in enumerate(zip(TYPES, PANELS[mark(f)])):
-            out.append(TroopRow(i, troop, st, st.title(), REMAINING * (i + 1) if st == "busy" else None,
-                                nav(f, "queue_arrow", BOX_ARROW(i))))
+            tick = st == "completed" and mark(f) == 28
+            row = TroopRow(i, troop, st, st.title(), REMAINING * (i + 1) if st == "busy" else None,
+                           None if tick else nav(f, "queue_arrow", BOX_ARROW(i)))
+            row.check = nav(f, "queue_check", BOX_ARROW(i)) if tick else None
+            out.append(row)
         return out
 
     def menu(f):
@@ -484,3 +489,73 @@ def test_dry_run_from_home_stops_before_any_tap(tmp_path, monkeypatch):
     result = task.run(ctx)
     assert result.status == "dry_run_stopped" and "panel_open_tab" in result.notes
     assert dev.taps == [] and dev.backs == 0
+
+
+# ------------------------------------------------------- Completed rows (tick button)
+def test_completed_collect_then_row_idle_then_arrow_and_train(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, 20, MENU, TRAIN, PROG, HOME])
+    result = task.run(ctx)
+    assert names[:5] == ["panel_open_tab", "queue_check", "queue_arrow", "Train", "Train"]
+    assert names.count("queue_check") == 1 and only_exit_after(names, 5)
+    assert inside(dev.taps[1], BOX_ARROW(0)) and inside(dev.taps[2], BOX_ARROW(0))
+    assert ctx.state.training_end["infantry"] == T0 + REMAINING
+    assert result.status == "ok"
+
+
+def test_completed_collect_navigates_straight_to_building_menu(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, MENU, TRAIN, PROG, HOME])
+    result = task.run(ctx)
+    assert names[:4] == ["panel_open_tab", "queue_check", "Train", "Train"]
+    assert "queue_arrow" not in names[:4] and only_exit_after(names, 4)
+    assert ctx.state.training_end["infantry"] == T0 + REMAINING and result.status == "ok"
+
+
+def test_completed_still_completed_after_tap_is_not_tapped_twice(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, 28, HOME, 28, 28, 28, 28, HOME], cfg={
+        "tasks": {"troop_training": {"cavalry": False, "archer": False, "max_attempts_per_type": 3}}})
+    result = task.run(ctx)
+    assert names.count("queue_check") == 1 and "Train" not in names
+    assert result.status == "skipped" and set(names) <= {"panel_open_tab", "queue_check", "panel_close_tab"}
+
+
+@pytest.mark.parametrize("after", [UNKNOWN, GET_MORE])
+def test_completed_unrecognised_screen_after_tap_backs_out(tmp_path, monkeypatch, after):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, after, HOME])
+    result = task.run(ctx)
+    assert names[:2] == ["panel_open_tab", "queue_check"] and only_exit_after(names, 2)
+    assert "Train" not in names and result.status == "skipped"
+
+
+# ---------------------------------------------------------- real native fixture
+def test_real_completed_panel_finds_tick_buttons_only_on_completed_rows(tmp_path):
+    import cv2
+    from ksbot.model import Frame
+    from ksbot.vision import boxes_overlap, gem_icon_in_region
+    f = Frame(cv2.imread(str(__import__("pathlib").Path(__file__).parent / "fixtures"
+                           / "panel_troops_completed_native.png")), 1, T0)
+    rows = {r.troop: r for r in screens.parse_troop_rows(f)}
+    assert [rows[t].state for t in TYPES] == ["completed", "completed", "busy"]
+    for troop, cy in (("infantry", 564), ("cavalry", 637)):
+        c = rows[troop].check
+        assert c is not None and (c.kind, c.name, c.frame_id) == ("nav", "queue_check", f.id)
+        assert abs(c.center[0] - 405) <= 10 and abs(c.center[1] - cy) <= 10
+        assert rows[troop].arrow is None
+    assert rows["archer"].check is None and rows["archer"].arrow is not None
+    assert not boxes_overlap(rows["infantry"].check.box, rows["cavalry"].check.box)
+    dev = FakeDevice([f.image])
+    gate = TapGate(dev, live=True, stop_file=tmp_path / "STOP", budget=Budget(100, 1000),
+                   gem_check=gem_icon_in_region, shots_dir=tmp_path / "shots",
+                   rng=random.Random(1))
+    fr = dev.screenshot()
+    for troop in ("infantry", "cavalry"):
+        c = {r.troop: r for r in screens.parse_troop_rows(fr)}[troop].check
+        assert gate.tap(c, reason="test").refused is None
+        assert inside(dev.taps[-1], c.box)
+    # Offered only on rows reading Completed: none on a panel with no Completed rows
+    idle = Frame(cv2.imread(str(__import__("pathlib").Path(__file__).parent / "fixtures"
+                              / "home_panel_open.png")), 2, T0)
+    assert all(r.check is None for r in screens.parse_troop_rows(idle))

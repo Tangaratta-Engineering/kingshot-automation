@@ -782,6 +782,7 @@ class TroopRow:
     label: str
     remaining: timedelta | None
     arrow: Target | None  # kind "nav", name "queue_arrow"
+    check: Target | None = None  # Completed rows only: the green tick hex, nav "queue_check"
 
 
 TROOPS_TRAINING = (r"troopstraining$", (r"techresearch$",))
@@ -795,10 +796,40 @@ def _troop_of(text: str) -> str:
     return "unknown"
 
 
+def _find_check_hex(frame: Frame, tokens: list[OcrToken], row: QueueRow) -> Target | None:
+    """The green-teal hexagon with a white tick that a Completed row shows instead of the
+    teal arrow hex (hue ~79 vs ~92). Searched only in the arrow column and the row's own
+    band, so it can never come from another row."""
+    ax, ay, aw, ah = R.PANEL_ARROW_COLUMN
+    cy = row.box[1] + row.box[3] // 2
+    y0, y1 = max(ay, cy - 45), min(ay + ah, cy + 45)
+    if y1 <= y0:
+        return None
+    hsv = cv2.cvtColor(frame.image[y0:y1, ax:ax + aw], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 66) & (hsv[..., 0] <= 84) & (hsv[..., 1] > 150)
+         & (hsv[..., 2] > 170)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=4)
+    best = None
+    for s in stats[1:]:
+        if s[4] >= 800 and 36 <= s[2] <= 64 and 36 <= s[3] <= 64 and (best is None or s[4] > best[4]):
+            best = s
+    if best is None:
+        return None
+    box = (int(best[0]) + ax, int(best[1]) + y0, int(best[2]), int(best[3]))
+    return _target(frame, "nav", "queue_check", box, tokens, 0.9)
+
+
 def parse_troop_rows(frame: Frame) -> list[TroopRow]:
-    """Infantry / Cavalry / Archer rows of the growth panel's Troops Training group."""
-    return [TroopRow(r.index, _troop_of(r.label), r.state, r.label, r.remaining, r.arrow)
-            for r in parse_section(frame, TROOPS_TRAINING)]
+    """Infantry / Cavalry / Archer rows of the growth panel's Troops Training group. A
+    Completed row carries `check` (the tick hex) instead of `arrow`."""
+    tokens = ocr(frame.image)
+    out = []
+    for r in parse_section(frame, TROOPS_TRAINING):
+        check = _find_check_hex(frame, tokens, r) if r.state == "completed" else None
+        out.append(TroopRow(r.index, _troop_of(r.label), r.state, r.label, r.remaining, r.arrow,
+                            check))
+    return out
 
 
 # ---------------------------------------------------- Building menu (hex menu)

@@ -84,7 +84,8 @@ def test_every_native_fixture_is_covered_by_the_regression_table():
     new = {"world_map", "world_map_annotated", "training_screen_hand_native",
            "training_screen_hand_native_b", "building_menu_native_annotated",
            "training_screen_hand_native_c", "building_info_sheet_hand_mill",
-           "upgrade_screen_hand_mill_native"}
+           "upgrade_screen_hand_mill_native", "panel_troops_completed_native",
+           "panel_tab_pond_background"}
     assert on_disk - new <= set(PREVIOUS_IDENTIFY), on_disk - new - set(PREVIOUS_IDENTIFY)
 
 
