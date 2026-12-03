@@ -126,10 +126,11 @@ SCREEN_NAME = {HOME: "HOME", UNKNOWN: "UNKNOWN", GET_MORE: "GET_MORE", MENU: "BU
 BOX_ARROW = lambda i: (382, 353 + 73 * i, 46, 50)  # noqa: E731
 BOX_HEX = (300, 700, 120, 100)
 BOX_TRAIN = (200, 1000, 300, 90)
+BOX_BUILDING = (280, 510, 120, 110)
 TYPES = ("infantry", "cavalry", "archer")
 
 
-def install(monkeypatch, *, hex_button=None, training=None, progress=None):
+def install(monkeypatch, *, hex_button=None, training=None, progress=None, bubble=False):
     """Monkeypatch the screens API. Optional factories (frame -> value) override the defaults."""
     for name in ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS"):
         if not hasattr(Screen, name):  # until screens.py has them
@@ -165,6 +166,9 @@ def install(monkeypatch, *, hex_button=None, training=None, progress=None):
         return TrainingProgress("Veteran Infantry", "infantry", REMAINING, "Training 220",
                                 nav(f, "back_arrow", (10, 10, 60, 60)))
 
+    monkeypatch.setattr(screens, "parse_building_at_camera", lambda f, after_tap=False: nav(
+        f, "building_at_camera", BOX_BUILDING) if bubble and after_tap and mark(f) == HOME else None,
+        raising=False)
     monkeypatch.setattr(screens, "parse_troop_rows", rows, raising=False)
     monkeypatch.setattr(screens, "parse_building_menu", menu, raising=False)
     monkeypatch.setattr(screens, "parse_training_screen", tinfo, raising=False)
@@ -242,10 +246,11 @@ def test_next_due_ignores_disabled_types():
 
 
 # ------------------------------------------------------------------ registry
-def test_registry_order_and_default_off():
-    on = config_from_dict({"tasks": {"troop_training": {"enabled": True}}})
-    assert [t.name for t in build_tasks(on)] == ["construction", "troop_training", "auto_join"]
-    assert [t.name for t in build_tasks(config_from_dict({}))] == ["construction", "auto_join"]
+def test_registry_order_and_default_on():
+    assert [t.name for t in build_tasks(config_from_dict({}))] == [
+        "construction", "troop_training", "auto_join"]
+    off = config_from_dict({"tasks": {"troop_training": {"enabled": False}}})
+    assert [t.name for t in build_tasks(off)] == ["construction", "auto_join"]
 
 
 # ------------------------------------------------------------------ flows
@@ -574,3 +579,47 @@ def test_troop_training_never_taps_the_menu_upgrade_hex(tmp_path, monkeypatch):
         with pytest.raises(NavigationError):
             task._tap(ctx, target, "test")
     assert dev.taps == []
+
+
+# ------------------------------------------------------------------ finished-training bubble
+def test_tick_then_city_view_taps_the_building_once_then_trains(tmp_path, monkeypatch):
+    install(monkeypatch, bubble=True)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, HOME, 20, MENU, TRAIN, PROG, HOME])
+    result = task.run(ctx)
+    assert names[:6] == ["panel_open_tab", "queue_check", "building_at_camera", "queue_arrow",
+                         "Train", "Train"]
+    assert inside(dev.taps[2], BOX_BUILDING)
+    assert result.status == "ok" and ctx.state.training_end["infantry"] == T0 + REMAINING
+
+
+def test_tick_then_building_tap_opens_the_menu_and_only_train_is_tapped(tmp_path, monkeypatch):
+    install(monkeypatch, bubble=True)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, HOME, MENU, TRAIN, PROG, HOME])
+    result = task.run(ctx)
+    assert names[:5] == ["panel_open_tab", "queue_check", "building_at_camera", "Train", "Train"]
+    assert not {"menu_upgrade_hex", "Upgrade", "Details", "Heal"} & set(names)
+    assert result.status == "ok"
+
+
+def test_menu_after_collect_never_allows_the_upgrade_hex(tmp_path, monkeypatch):
+    install(monkeypatch, bubble=True,
+            hex_button=lambda f: Target("nav", "menu_upgrade_hex", BOX_HEX, f.id, ("Upgrade",)))
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, HOME, MENU, HOME, HOME, HOME])
+    task.run(ctx)
+    assert "menu_upgrade_hex" not in names and dev.taps[-1] is not None
+    assert names.count("building_at_camera") == 1
+
+
+def test_still_completed_after_collect_aborts_without_a_second_building_tap(tmp_path, monkeypatch):
+    install(monkeypatch, bubble=True)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, HOME, HOME, 28, 28, HOME, HOME])
+    result = task.run(ctx)
+    assert names.count("building_at_camera") == 1 and "queue_arrow" not in names
+    assert "Train" not in names and result.status == "skipped"
+
+
+def test_no_building_tap_without_a_bubble_target(tmp_path, monkeypatch):
+    install(monkeypatch, bubble=False)
+    task, ctx, dev, names = make(tmp_path, [HOME, 28, HOME, 28, 28, HOME, HOME])
+    task.run(ctx)
+    assert "building_at_camera" not in names

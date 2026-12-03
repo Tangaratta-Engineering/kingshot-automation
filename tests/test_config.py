@@ -70,9 +70,9 @@ def test_missing_and_bad_yaml(tmp_path):
         load_config(p)
 
 
-def test_troop_training_defaults_off_and_override():
+def test_troop_training_defaults_on_and_override():
     t = config_from_dict({}).tasks.troop_training
-    assert (t.enabled, t.infantry, t.cavalry, t.archer, t.max_attempts_per_type) == (False, True, True, True, 1)
+    assert (t.enabled, t.infantry, t.cavalry, t.archer, t.max_attempts_per_type) == (True, True, True, True, 1)
     c = config_from_dict({"tasks": {"troop_training": {"enabled": True, "cavalry": False,
                                                        "max_attempts_per_type": 2}}})
     assert c.tasks.troop_training.enabled and not c.tasks.troop_training.cavalry

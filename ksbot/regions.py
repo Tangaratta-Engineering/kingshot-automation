@@ -61,6 +61,9 @@ WAR_AUTO_JOIN_TIME: Box = (200, 1100, 320, 90)  # HH:MM:SS (with clock icon) abo
 
 # --- Troop training (NO native captures yet: validated only on tests/fixtures/derived/) ----
 # Deliberately broad; every target is still located relative to OCR tokens detected in the frame.
+# The building the game just moved the camera to (after a queue-arrow / tick tap) sits at the
+# screen centre; measured on building_bubble_*_native.png (body y ~470-650, bubble + hand above y 500).
+CAMERA_BUILDING_BOX: Box = (280, 510, 120, 110)
 BUILDING_MENU_AREA: Box = (0, 150, 720, 1000)  # floating Details / Upgrade / Train hex menu (city)
 TRAIN_HEADER: Box = (0, 0, 720, 110)  # training screen title ("Veteran Infantry") + back arrow
 TRAIN_TABS_ROW: Box = (0, 1120, 720, 160)  # bottom tabs Barracks / Stable / Range

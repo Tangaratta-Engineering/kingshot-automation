@@ -184,6 +184,8 @@ class TroopTrainingTask:
             frame, screen = self._resolve(ctx, _AFTER_ARROW + ("TRAINING_IN_PROGRESS",),
                                           ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS",
                                            "HOME_PANEL_OPEN"))
+            if screen in _screens("HOME"):  # camera moved to the building: a bubble may float over it
+                frame, screen = self._collect_at_building(ctx, troop, frame, progress)
             if screen in _screens("HOME_PANEL_OPEN", "HOME"):
                 self._read_panel(ctx, progress)  # re-opens the panel if the screen changed
                 row = progress.rows.get(troop)
@@ -196,6 +198,25 @@ class TroopTrainingTask:
                                    " after collecting; not touching anything unrecognised")
             return self._continue(ctx, troop, frame, screen)
         return self._from_arrow(ctx, troop, row)
+
+    def _collect_at_building(self, ctx: Context, troop: str, frame: Frame, progress: "_Progress"):
+        """Plain city after the tick tap: tap the building at the camera centre ONCE (collects the
+        finished troops, may open the floating menu), then return the re-read (frame, screen).
+        A menu that opens is handled by _continue, which only ever taps Train."""
+        if troop in progress.building_tapped:
+            return frame, screens.Screen.HOME
+        frame, screen = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+        if screen != screens.Screen.HOME:
+            return frame, screen
+        target = screens.parse_building_at_camera(frame, after_tap=True)
+        if target is None:
+            return frame, screen
+        progress.building_tapped.add(troop)
+        ctx.log.info("%s: city view after the tick; tapping the building once to collect", troop)
+        self._tap(ctx, target, f"collect troops by tapping the building, {troop}")
+        return self._resolve(ctx, _AFTER_ARROW + ("TRAINING_IN_PROGRESS",),
+                             ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS",
+                              "HOME_PANEL_OPEN"))
 
     def _from_arrow(self, ctx: Context, troop: str, row) -> bool:
         if row.arrow is None:
@@ -314,6 +335,7 @@ class TroopTrainingTask:
 class _Progress:
     def __init__(self) -> None:
         self.filled: list[str] = []
+        self.building_tapped: set[str] = set()  # types whose building was tapped this cycle
         self.collected: set[str] = set()  # types whose Completed tick was tapped this cycle
         self.rows: dict[str, object] = {}
 

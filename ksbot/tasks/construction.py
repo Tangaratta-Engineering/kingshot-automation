@@ -150,6 +150,7 @@ class ConstructionTask:
     # ------------------------------------------------------------ one slot
     def _fill_slot(self, ctx: Context, row: QueueRow) -> bool:
         attempts = max(1, self.config.tasks.construction.max_attempts_per_slot)
+        building_tapped = False  # the building at the camera is tapped at most once per slot
         for attempt in range(1, attempts + 1):
             self._dismissed = set()  # one hand-dismissal tap per screen per attempt
             if row.arrow is None:
@@ -159,6 +160,19 @@ class ConstructionTask:
             frame, screen = self._resolve(ctx, AFTER_ARROW, {Screen.UPGRADE, Screen.GET_MORE,
                                                              Screen.BUILDING_INFO,
                                                              Screen.BUILDING_MENU})
+            if screen == Screen.HOME and not building_tapped:
+                # camera moved to the building but no sheet/menu: a finished-training bubble may
+                # float above it; tapping the building once collects it (and may open the menu)
+                frame, screen = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+                target = (screens.parse_building_at_camera(frame, after_tap=True)
+                          if screen == Screen.HOME else None)
+                if target is not None:
+                    building_tapped = True
+                    ctx.log.info("slot %d: city view after the arrow; tapping the building once",
+                                 row.index)
+                    navigation.tap(ctx, target, f"tap the building at the camera, slot {row.index}")
+                    frame, screen = self._resolve(ctx, AFTER_ARROW, {
+                        Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.BUILDING_MENU})
             if screen == Screen.BUILDING_MENU:  # floating Details / Upgrade / <third> hex menu
                 frame, screen = self._open_upgrade_from_menu(ctx, row.index, frame)
                 if screen is None:

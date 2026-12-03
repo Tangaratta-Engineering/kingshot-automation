@@ -914,6 +914,22 @@ def parse_upgrade_hex(frame: Frame) -> Target | None:
                   float(up.score))
 
 
+# ------------------------------------------------------------ Building at the camera centre
+
+def parse_building_at_camera(frame: Frame, after_tap: bool = False) -> Target | None:
+    """The building body at the screen centre (nav "building_at_camera"), for ONE tap that
+    collects finished troops (a bubble floats above it) after a queue-arrow or tick tap moved
+    the camera there and no menu/sheet opened. Offered only when the caller says it just made
+    such a tap (`after_tap`), the screen is plain HOME (bottom nav, no popup, menu, sheet,
+    panel, world map or disconnect) and no OCR text (button, price, label) touches the box."""
+    if not after_tap or identify(frame) is not Screen.HOME:
+        return None
+    box = R.CAMERA_BUILDING_BOX
+    if any(boxes_overlap(box, t.box) for t in ocr(frame.image)):
+        return None
+    return Target("nav", "building_at_camera", box, frame.id, (), 0.8)
+
+
 # ------------------------------------------------------------ Tutorial hand dismissal
 
 HAND_POPUP_AREA: Box = (0, 330, 720, 950)  # popup sheets only; the HUD's gold icons stay out of it

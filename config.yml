@@ -27,7 +27,7 @@ tasks:
     replenish: true                # use "Replenish All" (backpack items) on a shortfall
     max_replenish_per_day: 10      # cap on Replenish All taps per day (0 = never)
   troop_training:
-    enabled: false                 # enable only after watching a dry-run (run without --live)
+    enabled: true                  # keeps idle/completed troop rows training (set false to stop it)
     infantry: true                 # keep each troop type busy; set false to leave one alone
     cavalry: true
     archer: true

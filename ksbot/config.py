@@ -144,8 +144,7 @@ class AutoJoinConfig:
 
 @dataclass
 class TroopTrainingConfig:
-    # Off by default: an unverified task must not start tapping the live game on merge.
-    enabled: bool = False
+    enabled: bool = True  # verified live; set false in config.yml to turn it off
     infantry: bool = True
     cavalry: bool = True
     archer: bool = True

@@ -174,6 +174,8 @@ def install_fake_screens(monkeypatch, *, upgrade_button=None):
             Target("button", "Replenish All", (200, 1000, 300, 80), f.id, ("Replenish All",)),
             nav(f, "dialog_close_x", (650, 126, 36, 36)))
 
+    monkeypatch.setattr(screens, "parse_building_at_camera", lambda f, after_tap=False: None,
+                        raising=False)
     monkeypatch.setattr(screens, "parse_building_queue", rows)
     monkeypatch.setattr(screens, "parse_upgrade_screen", upgrade)
     monkeypatch.setattr(screens, "parse_get_more", get_more)
@@ -615,3 +617,62 @@ def test_no_verified_blank_spot_means_no_dismissal_tap(tmp_path, monkeypatch):
     names = spy_taps(ctx)
     task.run(ctx)
     assert "dismiss_hand" not in names and names.count("Upgrade") == 1
+
+
+# ------------------------------------------------------------ building at the camera (bubble)
+BUILDING_BOX = (280, 510, 120, 110)
+
+
+def install_bubble(monkeypatch):
+    install_menu(monkeypatch)
+    monkeypatch.setattr(screens, "parse_building_at_camera", lambda f, after_tap=False: nav(
+        f, "building_at_camera", BUILDING_BOX) if after_tap and mark(f) in (11, 12) else None,
+        raising=False)
+
+
+def test_city_view_after_arrow_taps_the_building_once_then_menu_flow(tmp_path, monkeypatch):
+    install_bubble(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, 11, MENU, 60, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "building_at_camera", "menu_upgrade_hex",
+                     "Upgrade", "Upgrade", "panel_close_tab"]
+    assert inside(dev.taps[2], BUILDING_BOX) and result.status == "ok"
+
+
+def test_city_view_after_arrow_then_info_sheet(tmp_path, monkeypatch):
+    install_bubble(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, 11, 60, UPGRADE, PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names[:5] == ["panel_open_tab", "queue_arrow", "building_at_camera", "Upgrade", "Upgrade"]
+
+
+def test_still_city_after_building_tap_retries_the_arrow_once_without_a_second_building_tap(
+        tmp_path, monkeypatch):
+    install_bubble(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, 11, 12, PANEL_IDLE, UPGRADE,
+                                           PANEL_BUSY, HOME))
+    names = spy_taps(ctx)
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "building_at_camera", "panel_open_tab",
+                     "queue_arrow", "Upgrade", "panel_close_tab"]
+    assert result.status == "ok"
+
+
+def test_city_view_twice_never_taps_the_building_a_second_time(tmp_path, monkeypatch):
+    install_bubble(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, 11, 12, PANEL_IDLE, 11, 12, 11, 22, 12))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names.count("building_at_camera") == 1 and names.count("queue_arrow") <= 2
+    assert "Upgrade" not in names and dev.backs <= 3
+
+
+def test_unknown_after_building_tap_backs_out_with_back_only(tmp_path, monkeypatch):
+    install_bubble(monkeypatch)
+    task, ctx, dev = make(tmp_path, frames(HOME, PANEL_IDLE, 11, UNKNOWN, 11, 22, 12))
+    names = spy_taps(ctx)
+    task.run(ctx)
+    assert names.count("building_at_camera") == 1 and "Upgrade" not in names
+    assert 1 <= dev.backs <= 3

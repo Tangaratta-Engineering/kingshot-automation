@@ -151,6 +151,11 @@ def human_pause(rng: random.Random, lo: float, hi: float,
 TIGHT_GEM_NAV_TARGETS = frozenset({"panel_open_tab", "panel_close_tab"})
 
 
+# City-scene targets that are not controls: the gem/price detector only fires on blue roofs there,
+# so it is skipped. The parser guarantees HOME + no text in the box (see parse_building_at_camera).
+GEM_EXEMPT_NAV_TARGETS = frozenset({"building_at_camera"})
+
+
 class TapGate:
     """THE ONLY path that can make the device tap."""
 
@@ -222,6 +227,8 @@ class TapGate:
             return f"box {target.box} not sane"
         if self.gem_check is None:
             return "no gem check configured (fail closed)"
+        if target.kind == "nav" and target.name in GEM_EXEMPT_NAV_TARGETS:
+            return self.budget.can_spend()
         check = self.gem_check
         if (target.kind == "nav" and target.name in TIGHT_GEM_NAV_TARGETS
                 and self.tight_gem_check is not None):
