@@ -248,9 +248,9 @@ def test_next_due_ignores_disabled_types():
 # ------------------------------------------------------------------ registry
 def test_registry_order_and_default_on():
     assert [t.name for t in build_tasks(config_from_dict({}))] == [
-        "construction", "troop_training", "auto_join"]
+        "construction", "troop_training", "tech_research", "auto_join"]
     off = config_from_dict({"tasks": {"troop_training": {"enabled": False}}})
-    assert [t.name for t in build_tasks(off)] == ["construction", "auto_join"]
+    assert [t.name for t in build_tasks(off)] == ["construction", "tech_research", "auto_join"]
 
 
 # ------------------------------------------------------------------ flows

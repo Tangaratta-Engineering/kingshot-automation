@@ -15,6 +15,10 @@ captures (see the missing-fixture list in `../README.md`) and re-check the regio
 | `training_screen_hand.png` | `training_3_train_screen.webp` | Training screen (Veteran Infantry); the hand covers the "Train" label and part of `01:27:37` |
 | `training_in_progress.png` | `training_4_training_started.webp` | Same screen after tapping Train: `Training 01:27:33`, `Training 220 Veteran Infantry`, orange Finish, teal Speedups |
 
+## Get More (layout-only)
+
+`get_more_replenish.png` is `user_screenshots/replenish resources.png` (a ~657x1057 crop of the construction "Get More" dialog, Iron 99,093/110,000, five `Use` rows, teal Replenish All) run through `to_frame` of `tools/make_derived_fixtures.py` (resize to width 720, top-aligned, padded). NOT native, no close X in it; used by `tests/test_tech_native.py` as the dialog the research flow meets after Research on a short cost (the real one has not been seen yet).
+
 ## Tech Research (layout-only)
 
 Built by `tools/make_tech_fixtures.py` from `user_screenshots/Tech_Research*.png`, which are NOT native: `Tech_Research.png` is a BlueStacks window capture (title bar, toolbar, side strip) cropped to the game area, the others are ~690x1226 game crops; all are resized to 720x1280, so geometry is a few percent off a native capture. Used only by `tests/test_tech_screens.py`; never tune regions to them alone.
