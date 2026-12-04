@@ -76,6 +76,10 @@ class AdbDevice:
     def _send_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
         self._dev("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms))
 
+    def _send_hold(self, x: int, y: int, duration_ms: int) -> None:
+        """Long press: a swipe that starts and ends on the same point. Used solely by TapGate.hold."""
+        self._dev("shell", "input", "swipe", str(x), str(y), str(x), str(y), str(duration_ms))
+
 
 def parse_foreground(dumpsys: str) -> str | None:
     import re
@@ -102,6 +106,7 @@ class FakeDevice:
         self.taps: list[tuple[int, int]] = []
         self.backs = 0
         self.swipes: list[tuple[int, int, int, int, int]] = []
+        self.holds: list[tuple[int, int, int]] = []
 
     def connect(self) -> None:
         pass
@@ -138,6 +143,10 @@ class FakeDevice:
         self.swipes.append((x1, y1, x2, y2, duration_ms))
         self._advance()
 
+    def _send_hold(self, x: int, y: int, duration_ms: int) -> None:
+        self.holds.append((x, y, duration_ms))
+        self._advance()
+
 
 @dataclass(frozen=True)
 class TapOutcome:
@@ -167,6 +176,10 @@ TIGHT_GEM_NAV_TARGETS = frozenset({
 # City-scene targets that are not controls: the gem/price detector only fires on blue roofs there,
 # so it is skipped. The parser guarantees HOME + no text in the box (see parse_building_at_camera).
 GEM_EXEMPT_NAV_TARGETS = frozenset({"building_at_camera"})
+
+
+HOLD_TARGETS = frozenset({"furniture_upgrade"})  # the only target that may ever be held
+HOLD_MAX_SECONDS = 8.0  # hard cap on one long press
 
 
 class TapGate:
@@ -203,6 +216,48 @@ class TapGate:
             self.log.info("DRY-RUN would tap %s at %s (%s)", label, point, reason)
         self.budget.spend()
         return TapOutcome(self.live, not self.live, None, point)
+
+    def hold(self, target: Target, seconds: float, *, reason: str) -> TapOutcome:
+        """The one bounded long press: holding the teal body Upgrade of a furniture item on a
+        House-style sheet (nav "furniture_upgrade") repeats the upgrade. Every tap check applies
+        (allowlist, deny rules, fresh frame, box, gem check, STOP, budget) plus: nothing else is
+        ever held, the duration is 0 < s <= HOLD_MAX_SECONDS, and the CURRENT frame must still
+        parse as a House sheet offering that very button. Dry-run logs and sends nothing."""
+        label = f"{target.kind}:{target.name}"
+        refusal = self._check_hold(target, seconds)
+        if refusal:
+            return self._refuse(label, refusal, target.box, reason)
+        x, y, w, h = target.box
+        jx, jy = min(6, w // 8), min(6, h // 8)  # tiny jitter around the centre of the button
+        point = (x + w // 2 + self.rng.randint(-jx, jx), y + h // 2 + self.rng.randint(-jy, jy))
+        ms = int(seconds * 1000)
+        mode = "LIVE" if self.live else "DRY-RUN"
+        self._shot(f"hold {target.name}", mode, target.box, point)
+        if self.live:
+            self.log.info("HOLD %s at %s for %d ms (%s)", target.name, point, ms, reason)
+            self.device._send_hold(*point, ms)
+        else:
+            self.log.info("DRY-RUN would hold %s at %s for %d ms (%s)", target.name, point, ms, reason)
+        self.budget.spend()
+        return TapOutcome(self.live, not self.live, None, point)
+
+    def _check_hold(self, target: Target, seconds: float) -> str | None:
+        if not (0 < seconds <= HOLD_MAX_SECONDS):
+            return f"hold of {seconds}s outside 0..{HOLD_MAX_SECONDS}s"
+        if target.kind != "nav" or target.name not in HOLD_TARGETS:
+            return f"hold not allowed on {target.kind}:{target.name}"
+        refusal = self._check(target)
+        if refusal:
+            return refusal
+        from . import screens  # lazy: screens does not depend on the device layer
+
+        try:
+            current = screens.parse_furniture_upgrade(self.device.last_frame)
+        except Exception as exc:  # fail closed
+            return f"could not read the sheet: {exc!r}"
+        if current is None or current.name != target.name or current.box != target.box:
+            return "hold only on a House sheet whose furniture Upgrade is offered by this frame"
+        return None
 
     def back(self, *, reason: str) -> TapOutcome:
         refusal = (("STOP file present" if stop_requested(self.stop_file) else None)

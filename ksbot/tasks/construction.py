@@ -40,8 +40,11 @@ AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
 GRACE_SECONDS = 3.0
 ALLOWED_BUTTONS = frozenset({"Upgrade", "Replenish All"})
 # targets that belong to other tasks (Research / tech tree, troop collection, reconnect)
-FURNITURE_PER_RUN = 3  # furniture taps per construction run (a House that keeps coming back)
-FURNITURE_MARGIN_SECONDS = 30  # re-check this long after the furniture's own build time
+FURNITURE_HOLD_SECONDS = 5.0  # one long press on the furniture Upgrade (the gate caps it at 8 s)
+FURNITURE_RECHECK_SECONDS = 30  # re-check this soon after a run that made house progress
+FURNITURE_MAX_STALLS = 2  # stop after this many consecutive actions that did not raise the %
+FURNITURE_FRAME = {Screen.UNKNOWN, Screen.HOME, Screen.HOME_PANEL_OPEN, Screen.BUILDING_INFO,
+                   Screen.GET_MORE, Screen.UPGRADE}
 FORBIDDEN_NAV = frozenset({"menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
                            "tech_economy_tab", "tech_battle_tab",
                            "reconnect_button"})
@@ -53,7 +56,7 @@ class ConstructionTask:
     def __init__(self, config) -> None:
         self.config = config
         self._dismissed: set = set()
-        self._furniture_taps = 0  # this run
+        self._furniture_actions = 0  # furniture holds + fallback taps in this run
 
     # ------------------------------------------------------------ scheduling
     def next_due(self, state: State, now: datetime) -> datetime | None:
@@ -79,7 +82,7 @@ class ConstructionTask:
     # ------------------------------------------------------------ run
     def run(self, ctx: Context) -> TaskResult:
         progress = _Progress()
-        self._furniture_taps = 0
+        self._furniture_actions = 0
         ctx.state.furniture_recheck = None  # re-set only by a furniture tap in this run
         try:
             return self._run(ctx, progress)
@@ -196,7 +199,10 @@ class ConstructionTask:
                 frame, screen2 = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
                 target = screens.parse_furniture_upgrade(frame) if screen2 == Screen.UNKNOWN else None
                 if target is not None:
-                    return self._furniture_upgrade(ctx, row.index, frame, target)
+                    started, frame, screen = self._furniture_upgrade(ctx, row.index, frame, target)
+                    if screen != Screen.BUILDING_INFO:
+                        return started
+                    # a teal header Upgrade appeared (house complete): the normal path takes over
             if screen == Screen.BUILDING_MENU:  # floating Details / Upgrade / <third> hex menu
                 frame, screen = self._open_upgrade_from_menu(ctx, row.index, frame)
                 if screen is None:
@@ -223,39 +229,102 @@ class ConstructionTask:
             return False
         return False
 
-    def _furniture_upgrade(self, ctx: Context, index: int, frame: Frame, target) -> bool:
-        """House-style sheet (no header Upgrade, "%" bar): the user chose to upgrade the furniture
-        so the house progresses. One tap per slot attempt, at most FURNITURE_PER_RUN per run and
-        `max_furniture_per_day` per day. The re-read of the panel decides whether it occupies the
-        builder queue; otherwise a re-check is scheduled after the furniture's own time."""
+    def _furniture_room(self, ctx: Context) -> str | None:
+        """Why no further furniture action may be made (a cap), or None."""
         cfg = self.config.tasks.construction
+        if self._furniture_actions >= cfg.max_furniture_holds_per_run:
+            return f"furniture cap for this run reached ({cfg.max_furniture_holds_per_run})"
+        if ctx.state.counter("furniture", ctx.now().date()) >= cfg.max_furniture_per_day:
+            return f"daily furniture cap reached ({cfg.max_furniture_per_day})"
+        return None
+
+    def _furniture_upgrade(self, ctx: Context, index: int, frame: Frame, target
+                           ) -> tuple[bool, Frame, Screen]:
+        """House-style sheet (no header Upgrade, "%" progress bar): the user chose to upgrade the
+        furniture so the house progresses. HOLDING its Upgrade button repeats the upgrade, so the
+        loop is: hold (FURNITURE_HOLD_SECONDS), take a fresh frame, check the sheet is still the
+        same House sheet with the furniture Upgrade offered, read the %, and decide again. The sheet
+        stays open between holds. If a hold does not raise the % one fallback tap is made. It stops
+        when a teal header Upgrade appears (returns screen BUILDING_INFO: the caller continues with
+        the normal Upgrade flow, sheet still open), when the % has not risen for
+        FURNITURE_MAX_STALLS consecutive actions, when the screen changes or is unrecognised, or at
+        the caps (`max_furniture_holds_per_run`, `max_furniture_per_day`). Any other exit presses
+        BACK (bounded) and never taps again. Returns (an action was made, last frame, last screen).
+        """
         today = ctx.now().date()
-        if self._furniture_taps >= FURNITURE_PER_RUN:
-            ctx.log.warning("slot %d: furniture cap for this run reached (%d); not tapping", index,
-                            FURNITURE_PER_RUN)
-            self._abort_slot(ctx, index, "furniture cap per run", frame)
-            return False
-        if ctx.state.counter("furniture", today) >= cfg.max_furniture_per_day:
-            ctx.log.warning("slot %d: daily furniture cap reached (%d); not tapping", index,
-                            cfg.max_furniture_per_day)
-            self._abort_slot(ctx, index, "furniture cap per day", frame)
-            return False
-        seconds = screens.furniture_upgrade_seconds(frame) or 60
-        ctx.log.info("slot %d: house-style sheet without a header Upgrade; upgrading its furniture "
-                     "(takes ~%ds)", index, seconds)
-        self._furniture_taps += 1
-        ctx.state.bump("furniture", today)
-        self._tap(ctx, target, f"furniture Upgrade, slot {index}", allow_furniture=True)
-        ctx.state.furniture_recheck = ctx.now() + timedelta(seconds=seconds + FURNITURE_MARGIN_SECONDS)
-        frame, screen = self._resolve(ctx, {Screen.UNKNOWN, Screen.HOME, Screen.HOME_PANEL_OPEN,
-                                            Screen.BUILDING_INFO, Screen.GET_MORE, Screen.UPGRADE},
-                                      {Screen.UNKNOWN, Screen.HOME, Screen.HOME_PANEL_OPEN})
-        if screen in (Screen.GET_MORE, Screen.UPGRADE, Screen.BUILDING_INFO):
-            self._abort_slot(ctx, index, f"furniture Upgrade tapped but screen is {screen.name}; "
-                             "not touching anything unrecognised", frame)
-            return True  # the tap was made; the panel re-read decides
+        pct = screens.house_progress(frame)
+        ctx.log.info("slot %d: house-style sheet without a header Upgrade, progress %s; upgrading "
+                     "its furniture by holding the button", index,
+                     f"{pct}%" if pct is not None else "unread")
+        acted = progressed = False
+        stalls = 0
+        kind = "sheet"
+        while kind == "sheet":
+            room = self._furniture_room(ctx)
+            if room:
+                ctx.log.warning("slot %d: %s; stopping", index, room)
+                break
+            self._furniture_actions += 1
+            ctx.state.bump("furniture", today)
+            acted = True
+            self._hold(ctx, target, f"furniture Upgrade hold, slot {index}")
+            kind, frame, target, new_pct = self._read_house(ctx, target)
+            rose = kind == "sheet" and _rose(pct, new_pct)
+            if kind == "sheet" and not rose and self._furniture_room(ctx) is None:
+                ctx.log.info("slot %d: the hold did not raise the progress; one fallback tap", index)
+                self._furniture_actions += 1
+                ctx.state.bump("furniture", today)
+                self._tap(ctx, target, f"furniture Upgrade fallback tap, slot {index}",
+                          allow_furniture=True)
+                kind, frame, target, new_pct = self._read_house(ctx, target)
+                rose = kind == "sheet" and _rose(pct, new_pct)
+            if kind == "sheet":
+                ctx.log.info("slot %d: house progress %s -> %s", index,
+                             "?" if pct is None else f"{pct}%",
+                             "?" if new_pct is None else f"{new_pct}%")
+                progressed = progressed or rose
+                stalls = 0 if rose else stalls + 1
+                if new_pct is not None:
+                    pct = new_pct
+                if stalls >= FURNITURE_MAX_STALLS:
+                    ctx.log.info("slot %d: progress stopped rising; stopping", index)
+                    break
+                if pct is not None and pct >= 100:
+                    ctx.log.info("slot %d: house at 100%% but no header Upgrade yet; stopping", index)
+                    break
+        if kind == "header":
+            ctx.log.info("slot %d: a teal header Upgrade appeared; continuing with the normal "
+                         "Upgrade flow", index)
+            return acted, frame, Screen.BUILDING_INFO
+        if kind == "other":
+            ctx.log.warning("slot %d: the sheet changed or the screen is unrecognised; not touching "
+                            "anything, backing out", index)
+        # soon again while progress is being made; otherwise the normal schedule
+        ctx.state.furniture_recheck = (ctx.now() + timedelta(seconds=FURNITURE_RECHECK_SECONDS)
+                                       if progressed else None)
+        if not acted:
+            self._save_shot(ctx, f"construction-slot{index}-abort")
         navigation.ensure_home(ctx)  # BACK out of the sheet (bounded), never another tap
-        return True
+        return acted, frame, Screen.HOME
+
+    def _read_house(self, ctx: Context, previous):
+        """Fresh frame after a furniture action -> (kind, frame, target, percent). kind: "sheet"
+        (same House sheet, furniture Upgrade offered again at the same place), "header" (a teal
+        header Upgrade appeared) or "other" (anything else)."""
+        frame, screen = self._resolve(ctx, FURNITURE_FRAME, FURNITURE_FRAME)
+        if screen == Screen.BUILDING_INFO:
+            return "header", frame, None, None
+        if screen == Screen.UNKNOWN:
+            target = screens.parse_furniture_upgrade(frame)
+            if target is not None and _near(target.box, previous.box):
+                return "sheet", frame, target, screens.house_progress(frame)
+        return "other", frame, None, None
+
+    def _hold(self, ctx: Context, target, reason: str) -> None:
+        """Long press, only ever on the furniture Upgrade (the gate re-checks the frame too)."""
+        if target is None or target.kind != "nav" or target.name != "furniture_upgrade":
+            raise NavigationError(f"refused: construction only holds the furniture Upgrade ({reason})")
+        navigation.hold(ctx, target, FURNITURE_HOLD_SECONDS, reason)
 
     def _open_upgrade_from_menu(self, ctx: Context, index: int, frame: Frame
                                 ) -> tuple[Frame, Screen | None]:
@@ -454,6 +523,14 @@ class ConstructionTask:
             ctx.log.info("saved screenshot %s", path)
         except Exception:  # noqa: BLE001 - best effort
             ctx.log.debug("could not save screenshot", exc_info=True)
+
+
+def _rose(before: int | None, after: int | None) -> bool:
+    return after is not None and after > (-1 if before is None else before)
+
+
+def _near(a, b, tol: int = 25) -> bool:
+    return all(abs(p - q) <= tol for p, q in zip(a, b))
 
 
 class _Progress:
