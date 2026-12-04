@@ -26,6 +26,7 @@ tasks:
     max_attempts_per_slot: 2
     replenish: true                # use "Replenish All" (backpack items) on a shortfall
     max_replenish_per_day: 10      # cap on Replenish All taps per day (0 = never)
+    max_furniture_per_day: 24      # cap on furniture-Upgrade taps per day on House-style sheets (0 = never); max 3 per run
   troop_training:
     enabled: true                  # keeps idle/completed troop rows training (set false to stop it)
     infantry: true                 # keep each troop type busy; set false to leave one alone

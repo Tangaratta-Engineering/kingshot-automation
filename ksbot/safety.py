@@ -21,6 +21,8 @@ NAV_TARGETS = frozenset({
     # teal Help button of the research-in-progress bar (never the red "-" cancel button)
     "menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
     "tech_economy_tab", "tech_battle_tab",
+    # construction only: the teal body Upgrade of a furniture item on a House-style info sheet
+    "furniture_upgrade",
 })
 
 # Matched case-insensitively against every token. Leading \b on short words avoids

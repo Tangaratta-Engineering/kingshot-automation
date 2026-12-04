@@ -1575,3 +1575,70 @@ def parse_tech_row(frame: Frame) -> TechRow | None:
     r = rows[0]
     check = _find_check_hex(frame, ocr(frame.image), r) if r.state == "completed" else None
     return TechRow(r.state, r.label, r.remaining, r.arrow, check)
+
+
+# ------------------------------------------------------------ House-style sheet: furniture Upgrade
+
+_PERCENT = re.compile(r"^\d{1,3}%$")
+
+
+def parse_furniture_upgrade(frame: Frame) -> Target | None:
+    """The body 'Upgrade' button of a furniture item on a building info sheet that has NO teal
+    header Upgrade (nav "furniture_upgrade", construction only). Offered only when ALL hold:
+    (a) the header row (a "<Building> Lv. N" title) shows a "%" progress bar at its right end and
+    no teal header button, (b) the body button is TEAL (a grey one is unavailable: never offered),
+    (c) its cost reads have >= need with no red digits, (d) no Finish/Stop/Speedup/gem word or
+    gem-blue pixels touch it. Sheets with a teal header Upgrade (Mill, Defense Tower) never
+    qualify: the header button stays their only target."""
+    tokens = ocr(frame.image)
+    if len({t.compact for t in find_text(tokens, _NAV_LABELS, R.BOTTOM_NAV)}) >= 3:
+        return None  # the plain city, not a sheet
+    if _building_info_header(frame.image, tokens) is not None:
+        return None  # a teal header Upgrade exists: that one is the target
+    lvs = find_text(tokens, r"lv\.?\d*$", R.BUILDING_INFO_TITLE)
+    if not lvs:
+        return None
+    cy = lvs[0].center[1]
+    pct = [t for t in tokens if _PERCENT.match(t.compact) and t.box[0] >= R.BUILDING_INFO_BUTTON_X0
+           and abs(t.center[1] - cy) <= 30]
+    if not pct:
+        return None
+    seed = next((t for t in find_text(tokens, r"^upgrade$") if t.center[1] > cy + 60
+                 and t.center[0] >= R.BUILDING_INFO_BUTTON_X0), None)
+    if seed is None:
+        return None
+    body = button_body(frame.image, seed.box)
+    x, y, w, h = body
+    if not (110 <= w <= 230 and 45 <= h <= 110) or x < R.BUILDING_INFO_BUTTON_X0 or x + w > 720:
+        return None
+    if _teal_fraction(frame.image, body) < 0.35:
+        return None
+    seen = tokens_in_box(tokens, body)
+    if any(_TRAIN_DENY.search(t.text) or _FORBIDDEN_IN_BODY.search(t.text) for t in seen):
+        return None
+    if gem_blue_pixels(frame.image, body, margin=0) >= GEM_MIN_PIXELS:
+        return None
+    cost = next((t for t in seen if re.match(_COST_TOKEN, t.compact)), None)
+    if cost is None:
+        return None
+    a, b = cost.compact.split("/", 1)
+    have, need = parse_amount(a), parse_amount(b)
+    if have is None or need is None or have < need or _red_text(frame.image, cost.box):
+        return None
+    return Target("nav", "furniture_upgrade", tuple(int(v) for v in body), frame.id, ("Upgrade",),
+                  float(seed.score))
+
+
+def furniture_upgrade_seconds(frame: Frame) -> int | None:
+    """Seconds of the sheet's "Time" row (e.g. "60s", "2m"), or None."""
+    tokens = ocr(frame.image)
+    label = _first(tokens, r"^time$")
+    if label is None:
+        return None
+    for t in tokens:
+        if t is label or abs(t.center[1] - label.center[1]) > 14 or t.box[0] <= label.box[0]:
+            continue
+        m = re.fullmatch(r"(\d{1,3})([sm])", t.compact)
+        if m:
+            return int(m.group(1)) * (60 if m.group(2) == "m" else 1)
+    return None

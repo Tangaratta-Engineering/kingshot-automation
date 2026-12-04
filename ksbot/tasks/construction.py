@@ -40,6 +40,8 @@ AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
 GRACE_SECONDS = 3.0
 ALLOWED_BUTTONS = frozenset({"Upgrade", "Replenish All"})
 # targets that belong to other tasks (Research / tech tree, troop collection, reconnect)
+FURNITURE_PER_RUN = 3  # furniture taps per construction run (a House that keeps coming back)
+FURNITURE_MARGIN_SECONDS = 30  # re-check this long after the furniture's own build time
 FORBIDDEN_NAV = frozenset({"menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
                            "tech_economy_tab", "tech_battle_tab",
                            "reconnect_button"})
@@ -51,6 +53,7 @@ class ConstructionTask:
     def __init__(self, config) -> None:
         self.config = config
         self._dismissed: set = set()
+        self._furniture_taps = 0  # this run
 
     # ------------------------------------------------------------ scheduling
     def next_due(self, state: State, now: datetime) -> datetime | None:
@@ -62,6 +65,8 @@ class ConstructionTask:
             # run) say nothing about idle slots, so they must not postpone the first look.
             return now
         candidates = list(state.queue_end.values())
+        if state.furniture_recheck is not None:
+            candidates.append(state.furniture_recheck)  # soon after a furniture Upgrade, once
         if state.queue_idle:
             # idle but unfillable: retry on the slow fallback, never hammer it
             if last_run is None:
@@ -74,6 +79,8 @@ class ConstructionTask:
     # ------------------------------------------------------------ run
     def run(self, ctx: Context) -> TaskResult:
         progress = _Progress()
+        self._furniture_taps = 0
+        ctx.state.furniture_recheck = None  # re-set only by a furniture tap in this run
         try:
             return self._run(ctx, progress)
         except DryRunStop as e:
@@ -185,6 +192,11 @@ class ConstructionTask:
                     self._tap(ctx, target, f"tap the building at the camera, slot {row.index}")
                     frame, screen = self._resolve(ctx, AFTER_ARROW, {
                         Screen.UPGRADE, Screen.GET_MORE, Screen.BUILDING_INFO, Screen.BUILDING_MENU})
+            if screen == Screen.UNKNOWN:
+                frame, screen2 = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+                target = screens.parse_furniture_upgrade(frame) if screen2 == Screen.UNKNOWN else None
+                if target is not None:
+                    return self._furniture_upgrade(ctx, row.index, frame, target)
             if screen == Screen.BUILDING_MENU:  # floating Details / Upgrade / <third> hex menu
                 frame, screen = self._open_upgrade_from_menu(ctx, row.index, frame)
                 if screen is None:
@@ -210,6 +222,40 @@ class ConstructionTask:
             navigation.ensure_home(ctx)
             return False
         return False
+
+    def _furniture_upgrade(self, ctx: Context, index: int, frame: Frame, target) -> bool:
+        """House-style sheet (no header Upgrade, "%" bar): the user chose to upgrade the furniture
+        so the house progresses. One tap per slot attempt, at most FURNITURE_PER_RUN per run and
+        `max_furniture_per_day` per day. The re-read of the panel decides whether it occupies the
+        builder queue; otherwise a re-check is scheduled after the furniture's own time."""
+        cfg = self.config.tasks.construction
+        today = ctx.now().date()
+        if self._furniture_taps >= FURNITURE_PER_RUN:
+            ctx.log.warning("slot %d: furniture cap for this run reached (%d); not tapping", index,
+                            FURNITURE_PER_RUN)
+            self._abort_slot(ctx, index, "furniture cap per run", frame)
+            return False
+        if ctx.state.counter("furniture", today) >= cfg.max_furniture_per_day:
+            ctx.log.warning("slot %d: daily furniture cap reached (%d); not tapping", index,
+                            cfg.max_furniture_per_day)
+            self._abort_slot(ctx, index, "furniture cap per day", frame)
+            return False
+        seconds = screens.furniture_upgrade_seconds(frame) or 60
+        ctx.log.info("slot %d: house-style sheet without a header Upgrade; upgrading its furniture "
+                     "(takes ~%ds)", index, seconds)
+        self._furniture_taps += 1
+        ctx.state.bump("furniture", today)
+        self._tap(ctx, target, f"furniture Upgrade, slot {index}", allow_furniture=True)
+        ctx.state.furniture_recheck = ctx.now() + timedelta(seconds=seconds + FURNITURE_MARGIN_SECONDS)
+        frame, screen = self._resolve(ctx, {Screen.UNKNOWN, Screen.HOME, Screen.HOME_PANEL_OPEN,
+                                            Screen.BUILDING_INFO, Screen.GET_MORE, Screen.UPGRADE},
+                                      {Screen.UNKNOWN, Screen.HOME, Screen.HOME_PANEL_OPEN})
+        if screen in (Screen.GET_MORE, Screen.UPGRADE, Screen.BUILDING_INFO):
+            self._abort_slot(ctx, index, f"furniture Upgrade tapped but screen is {screen.name}; "
+                             "not touching anything unrecognised", frame)
+            return True  # the tap was made; the panel re-read decides
+        navigation.ensure_home(ctx)  # BACK out of the sheet (bounded), never another tap
+        return True
 
     def _open_upgrade_from_menu(self, ctx: Context, index: int, frame: Frame
                                 ) -> tuple[Frame, Screen | None]:
@@ -369,13 +415,15 @@ class ConstructionTask:
         return screen == Screen.UPGRADE
 
     # ------------------------------------------------------------ helpers
-    def _tap(self, ctx: Context, target, reason: str) -> None:
+    def _tap(self, ctx: Context, target, reason: str, allow_furniture: bool = False) -> None:
         """The only tap path of this task: only Upgrade / Replenish All buttons, and never the
         tech-research or reconnect targets, even if a parser returned them."""
         if target is not None:
             if target.kind == "button" and target.name not in ALLOWED_BUTTONS:
                 raise NavigationError(f"refused: construction never taps button {target.name!r} "
                                       f"({reason})")
+            if target.kind == "nav" and target.name == "furniture_upgrade" and not allow_furniture:
+                raise NavigationError(f"refused: furniture Upgrade only inside its own flow ({reason})")
             if target.kind == "nav" and target.name in FORBIDDEN_NAV:
                 raise NavigationError(f"refused: construction never taps {target.name!r} ({reason})")
         navigation.tap(ctx, target, reason)

@@ -65,6 +65,12 @@ Every live or dry-run process takes an OS file lock on `ksbot.lock` (project fol
 
 `tasks.construction.max_replenish_per_day` (default 10) caps Replenish All taps per day; `0` disables them. In dry-run the flow stops at the first simulated tap and logs what it would tap next (`dry_run_stopped`), because the screen would not really change.
 
+### House-style sheets (furniture Upgrade)
+
+For some recommended buildings (e.g. `House 4 Lv. 4`) the info sheet has no teal header Upgrade: the header shows a grey `0%` bar and the body shows a furniture item (`Bunk Bed`) with a teal **Upgrade** carrying a resource cost (`72.3K/100`) and a `Time 60s` row. The user chose to upgrade that furniture so the house progresses. `screens.parse_furniture_upgrade` offers the nav target `furniture_upgrade` (construction only; troop training and tech research refuse it, and construction's `_tap` allows it only inside this flow) when: the header has a "%" bar and no teal header button, the body button is teal, its cost reads have >= need with no red digits, and no Finish/Stop/Speedup/gem word or gem-blue pixels touch it. A resource cost like `72.3K/100` is not a gem price (the gate's price rule only matches lone numbers); real gem prices stay refused. On the Mill sheet the Workbench body Upgrade is GREY and is never tapped, and sheets with a teal header Upgrade (Mill, Defense Tower) keep the header button as the only target.
+
+One tap per slot attempt, then Android BACK out of the sheet. Caps: 3 furniture taps per construction run and `tasks.construction.max_furniture_per_day` (default 24, 0 = never). After a tap the panel is re-read (it may show the queue busy); if the slot stays idle, `state.furniture_recheck` schedules a re-check at the furniture's own time (the `Time` row, 60 s) plus 30 s, instead of the 30-minute fallback. What the game does after this tap (whether it occupies the builder queue) is unverified live.
+
 ## Troop training flow
 
 Disabled by default (`tasks.troop_training.enabled: false`). Enable it in `config.yml` only after watching a dry-run (run without `--live`) and a first `--live --once` cycle. `infantry`, `cavalry` and `archer` switch individual types; `max_attempts_per_type` (default 1) is the tries per idle type per cycle.

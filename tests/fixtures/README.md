@@ -64,6 +64,10 @@ the file exists.
 | `building_bubble_stable_after_arrow_native.png` | live capture | City view right after the construction queue-arrow tap: the Stable (Lv 11) at the screen centre, white troop bubble above it, tutorial hand on the bubble, no menu/sheet (classified HOME) |
 | `building_bubble_barracks_after_tick_native.png` | live capture | City view right after the Completed tick on Infantry: the Barracks with a bubble ('z') and the hand on it, no menu |
 
+## House-style sheet
+
+`house_sheet_furniture_native.png` (live capture): `House 4 Lv. 4` info sheet with a grey `0%` bar at the header's right, NO teal header Upgrade, furniture `Bunk Bed` with a teal Upgrade (wood `72.3K/100`), `Time 60s`, furniture grid below. Covered by `tests/test_furniture.py` together with `building_info_sheet_hand_mill.png` (grey Workbench Upgrade, never tapped).
+
 ## Tech Research fixtures
 
 Native (user captures, 2026-12-04): `tech_panel_idle_native.png` (row Idle), `tech_panel_busy_native.png` (row `Camp Expansion III` 00:27:43), `tech_popup_blocked_native.png` (`Ward Expansion III`: costs met, requirement `Academy Lv. 12` with a red X and a teal **Go** button, no Research / Finish, `Time:00:37:10`), `tech_popup_available_native.png` (`Wood Gathering I`: Finish 9 gems FORBIDDEN, teal Research 00:00:37), `tech_tree_top_native.png` (Growth, six MAX nodes), `tech_tree_scrolled_native.png` (Growth tier III: Ward / Camp / Tool Enhancement available, Bandaging / Trainer locked grey), `tech_tree_economy_in_progress_native.png` (ECONOMY tab, bar: `Wood Gathering I`, 00:00:27, red "-" cancel, teal Help). The Economy capture is also the native fixture for Economy node detection (five 1/3 and 2/3 nodes). There is NO native Battle-tab capture yet (tests use a recoloured synthetic of the Economy capture); take `tech_tree_battle` (top of the Battle tab) and `tech_tree_battle_scrolled`. Still missing natively: Academy menu without the hand, a Completed Tech Research row, a short-cost popup.

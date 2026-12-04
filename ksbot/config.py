@@ -131,10 +131,14 @@ class ConstructionConfig:
     max_attempts_per_slot: int = 2
     replenish: bool = True
     max_replenish_per_day: int = 10
+    # taps on a furniture "Upgrade" (House-style sheets with no header Upgrade) per local day
+    max_furniture_per_day: int = 24
 
     def __post_init__(self) -> None:
         if self.max_replenish_per_day < 0:
             raise ConfigError("tasks.construction.max_replenish_per_day must be >= 0")
+        if self.max_furniture_per_day < 0:
+            raise ConfigError("tasks.construction.max_furniture_per_day must be >= 0")
 
 
 @dataclass
