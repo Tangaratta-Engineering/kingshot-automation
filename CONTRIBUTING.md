@@ -47,13 +47,15 @@ The reviewer must:
    - dry-run still the default (it lives in the code: the bot only taps with the `--live` flag, there is
      no config switch); unverified tasks such as `tech_research` still off in `config.yml`.
 4. Post the verdict as a PR review comment that starts with exactly one of
-   `ORCHESTRATOR VERDICT: APPROVED` or `ORCHESTRATOR VERDICT: CHANGES REQUESTED`, followed by the line
-   `Safety rules loosened: NONE` (or the list), the tests that were run, and any suggestions. Then set the
-   label `orchestrator-approved` (or `needs-changes`).
+   `ORCHESTRATOR VERDICT: APPROVED` or `ORCHESTRATOR VERDICT: CHANGES REQUESTED`, followed by the lines
+   `Reviewed commit: <full head sha>` and `Safety rules loosened: NONE` (or the list), the tests that were
+   run, and any suggestions. Then set the label `orchestrator-approved` (or `needs-changes`).
    GitHub does not let the account that opened a PR approve it, so the comment and the label are the
    approval.
 5. **An approval covers the commit that was reviewed.** Any push after the verdict needs a fresh review
-   and label (branch protection is not available on this plan, so this is a written rule).
+   and label. The author removes the `orchestrator-approved` label with every new push, and the merge
+   checks that the verdict's `Reviewed commit:` equals the PR's current head (branch protection is not
+   available on this plan, so this is a written rule).
 
 ## 5. Merge and deploy (coordinating session only)
 Merge automatically only when ALL hold: the latest verdict is APPROVED for the current head commit, the
@@ -63,16 +65,22 @@ label is set, the tests passed, and the review says `Safety rules loosened: NONE
 - a safety rule was loosened (allowlist, deny rule, gem check, budget);
 - the PR adds a task, adds or changes a tap target or nav target, or touches `safety.py`, `TapGate`
   or the tap/swipe code in `device.py`;
-- the PR switches on a task that was off, or changes a default in `config.yml`.
+- the PR switches on a task that was off, or changes a default in `config.yml`;
+- the PR changes how the bot is started or stopped: the STOP / NO_RECONNECT / lock handling, the launch
+  command in `supervisor.py`, or anything that would make live behaviour the default.
+
+Note: `supervisor.py` always starts the bot with `--live`, so every restart is live (there is no
+dry-run restart). Record how the bot and supervisor are currently running before you stop them.
 
 Deploy order (never pull into the live checkout while the bot is running):
 1. `gh pr merge <n> --squash --delete-branch`
-2. Create the `STOP` file and wait until the bot and supervisor have exited.
+2. Create the `STOP` file and wait until the bot and supervisor have exited. If they have not exited
+   after a few minutes, stop and tell the user. Never kill processes and never delete lock files.
 3. In the live checkout: `git pull --ff-only`. If it fails, stop and tell the user; never reset or force.
 4. Delete the `STOP` file, then start `supervisor.py` with the same flags as before.
 5. Watch the first cycle and report to the user, including anything the PR listed under
    "Not verified on the real game".
 
 ## Rollback
-If a live run fails after a merge: create `STOP` first, then revert through a PR (`git revert` on a
-branch, reviewed like any other change), then deploy as above.
+If a live run fails after a merge: create `STOP` first, tell the user, then revert through a PR
+(`git revert` on a branch, reviewed like any other change), then deploy as above.
