@@ -45,4 +45,4 @@ desktop.ini
 NO_RECONNECT
 
 # file-sync conflict copies
-*\[conflicted\]*
+*\[conflicted*\]*

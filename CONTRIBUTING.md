@@ -52,7 +52,8 @@ The reviewer must:
    run, and any suggestions. Then set the label `orchestrator-approved` (or `needs-changes`).
    GitHub does not let the account that opened a PR approve it, so the comment and the label are the
    approval.
-5. **An approval covers the commit that was reviewed.** Any push after the verdict needs a fresh review
+5. **An approval covers the commit that was reviewed.** A label without a verdict comment whose
+   `Reviewed commit:` equals the current head is not an approval. Any push after the verdict needs a fresh review
    and label. The author removes the `orchestrator-approved` label with every new push, and the merge
    checks that the verdict's `Reviewed commit:` equals the PR's current head (branch protection is not
    available on this plan, so this is a written rule).
@@ -74,8 +75,9 @@ dry-run restart). Record how the bot and supervisor are currently running before
 
 Deploy order (never pull into the live checkout while the bot is running):
 1. `gh pr merge <n> --squash --delete-branch`
-2. Create the `STOP` file and wait until the bot and supervisor have exited. If they have not exited
-   after a few minutes, stop and tell the user. Never kill processes and never delete lock files.
+2. Create the `STOP` file and wait until the bot and supervisor have exited. The bot checks for `STOP`
+   between actions and while sleeping, so it normally exits within a minute. If either is still running
+   after 5 minutes, stop and tell the user. Never kill processes and never delete lock files.
 3. In the live checkout: `git pull --ff-only`. If it fails, stop and tell the user; never reset or force.
 4. Delete the `STOP` file, then start `supervisor.py` with the same flags as before.
 5. Watch the first cycle and report to the user, including anything the PR listed under
@@ -83,4 +85,5 @@ Deploy order (never pull into the live checkout while the bot is running):
 
 ## Rollback
 If a live run fails after a merge: create `STOP` first, tell the user, then revert through a PR
-(`git revert` on a branch, reviewed like any other change), then deploy as above.
+(`git revert` on a branch, reviewed like any other change). After a rollback the bot stays stopped
+until the user agrees to a restart, because every restart is live. Then deploy as above.
