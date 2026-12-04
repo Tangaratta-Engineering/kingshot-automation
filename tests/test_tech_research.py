@@ -57,7 +57,16 @@ TREES = {
     44: [("Bandaging", None, "max")],
     45: [("Bandaging", None, "max")],
     46: [("Ward", (2, 3), "available")],  # the same tree once research runs (bar visible)
+    100: [("Wood Output", (1, 3), "available"), ("Bread", (2, 3), "available")],  # Economy tab
+    101: [("Bread", None, "max")], 102: [("Bread", None, "max")], 103: [("Bread", None, "max")],
+    110: [("Bulwark", (0, 3), "available")],  # Battle tab
+    111: [("Bulwark", None, "max")], 112: [("Bulwark", None, "max")], 113: [("Bulwark", None, "max")],
 }
+
+
+def tab_of(m):
+    return "economy" if 100 <= m < 110 else "battle" if 110 <= m < 120 else "growth"
+
 POPUP_OK, POPUP_SHORT, POPUP_NOBUTTON, POPUP_NOCOST = 70, 71, 72, 73
 SCREEN_NAME = {HOME: "HOME", MENU: "BUILDING_MENU", UNKNOWN: "UNKNOWN", GET_MORE: "GET_MORE",
                PANEL_IDLE: "HOME_PANEL_OPEN", PANEL_BUSY: "HOME_PANEL_OPEN",
@@ -77,6 +86,10 @@ NODE_BOXES = [(100 + 140 * i, 300 + 60 * i, 64, 64) for i in range(6)]
 def install(monkeypatch, *, bar=True, bubble=False, popups=None, panels=None, close_x=True):
     monkeypatch.setattr(screens, "identify", lambda f: getattr(Screen, SCREEN_NAME[mark(f)]))
     monkeypatch.setattr(screens, "tree_moved", lambda a, b: mark(a) != mark(b))
+    monkeypatch.setattr(screens, "ocr", lambda image, region=None: [])
+    monkeypatch.setattr(screens, "selected_tab", lambda image, tokens: tab_of(int(image[0, 0, 0])))
+    monkeypatch.setattr(screens, "find_tech_tab", lambda f, tab: nav(f, f"tech_{tab}_tab", (60, 90, 160, 55))
+                        if tab_of(mark(f)) != tab and SCREEN_NAME[mark(f)] == "TECH_TREE" else None)
     panel = {PANEL_IDLE: "idle", PANEL_BUSY: "busy", PANEL_DONE: "completed", PANEL_UNKNOWN: "unknown",
              **(panels or {})}
 
@@ -124,7 +137,8 @@ def install(monkeypatch, *, bar=True, bubble=False, popups=None, panels=None, cl
 
 
 def make(tmp_path, marks, *, live=True, cfg=None, state=None, budget=None):
-    config = config_from_dict({"tasks": {"tech_research": {"enabled": True, **(cfg or {})}}},
+    config = config_from_dict({"tasks": {"tech_research": {"enabled": True, "tabs": ["growth"],
+                                                           **(cfg or {})}}},
                               root=tmp_path)
     dev = FakeDevice([blank(m) for m in marks], advance_on_tap=True)
     gate = TapGate(dev, live=live, stop_file=tmp_path / "STOP", budget=budget or Budget(100, 1000),
@@ -481,10 +495,15 @@ def test_shipped_config_keeps_tech_research_off():
 
 
 def test_config_override_and_validation():
-    c = config_from_dict({"tasks": {"tech_research": {"enabled": True, "max_swipes": 2, "tap_help": False}}})
+    assert config_from_dict({}).tasks.tech_research.tabs == ("growth", "economy", "battle")
+    c = config_from_dict({"tasks": {"tech_research": {"enabled": True, "max_swipes": 2, "tap_help": False,
+                                                      "tabs": ["battle", "growth"]}}})
+    assert c.tasks.tech_research.tabs == ("battle", "growth")
     assert (c.tasks.tech_research.enabled, c.tasks.tech_research.max_swipes,
             c.tasks.tech_research.tap_help) == (True, 2, False)
-    for raw in ({"enabled": "yes"}, {"max_swipes": -1}, {"max_swipes": 9}, {"max_swipes": "4"},
+    for raw in ({"enabled": "yes"}, {"max_swipes": -1}, {"max_swipes": 5}, {"max_swipes": 9},
+                {"tabs": []}, {"tabs": ["war"]}, {"tabs": ["growth", "growth"]}, {"tabs": "growth"},
+                {"tabs": [1]}, {"max_swipes": "4"},
                 {"max_swipes": True}, {"tap_help": 1}, {"bogus": 1}):
         with pytest.raises(ConfigError):
             config_from_dict({"tasks": {"tech_research": raw}})
@@ -524,7 +543,8 @@ def test_observe_records_the_tech_row_timer(tmp_path):
 
 # ------------------------------------------------------------------ other tasks refuse the new targets
 
-NEW_NAV = ("menu_research_hex", "tech_node", "research_help", "tech_growth_tab")
+NEW_NAV = ("menu_research_hex", "tech_node", "research_help", "tech_growth_tab", "tech_economy_tab",
+           "tech_battle_tab")
 
 
 @pytest.mark.parametrize("name", NEW_NAV)
@@ -542,6 +562,7 @@ def test_troop_training_refuses_the_tech_nav_targets(tmp_path, name):
 @pytest.mark.parametrize("target", [
     Target("nav", "menu_research_hex", BOX_HEX, 1), Target("nav", "tech_node", BOX_HEX, 1),
     Target("nav", "research_help", BOX_HELP, 1), Target("nav", "tech_growth_tab", BOX_HELP, 1),
+    Target("nav", "tech_economy_tab", BOX_HELP, 1), Target("nav", "tech_battle_tab", BOX_HELP, 1),
     Target("button", "Research", BOX_RESEARCH, 1, ("Research",)),
     Target("button", "Train", BOX_RESEARCH, 1, ("Train",)),
     Target("button", "Finish", BOX_RESEARCH, 1, ("Finish",)),
@@ -561,3 +582,91 @@ def test_construction_still_taps_its_own_targets(tmp_path):
     t = Target("button", "Upgrade", (100, 100, 100, 50), dev.last_frame.id, ("Upgrade",))
     ConstructionTask(ctx.config)._tap(ctx, t, "test")
     assert len(dev.taps) == 1
+
+
+# ------------------------------------------------------------------ several trees
+
+
+def test_growth_has_nothing_so_economy_is_tried_and_researched(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, 100, 70, 46, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy", "battle"]})
+    result = task.run(ctx)
+    assert names[3:] == ["tech_economy_tab", "tech_node", "Research", "research_help"], names
+    assert result.status == "ok" and ctx.state.research_end == T0 + BAR_LEFT
+    assert dev.swipes == []
+
+
+def test_growth_and_economy_empty_then_battle_is_researched(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, 101, 110, 70, 46, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy", "battle"]})
+    task.run(ctx)
+    assert names[3:] == ["tech_economy_tab", "tech_battle_tab", "tech_node", "Research",
+                         "research_help"], names
+
+
+def test_nothing_on_any_tree_logs_it_goes_to_fallback_and_taps_nothing_more(tmp_path, monkeypatch, caplog):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, 101, 111, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy", "battle"]})
+    with caplog.at_level(logging.INFO, logger="test"):
+        result = task.run(ctx)
+    assert "no research available on any tree" in caplog.text
+    assert "tech_node" not in names and "Research" not in names and dev.swipes == []
+    assert result.status == "skipped" and ctx.state.research_idle is True
+    assert result.next_due == T0 + FALLBACK
+
+
+def test_swipe_budget_is_per_tab_and_bounded(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, 43, 44, 101, 102, 103, 111, 112,
+                                            113, HOME],
+                                 cfg={"max_swipes": 2, "tabs": ["growth", "economy", "battle"]})
+    task.run(ctx)
+    assert len(dev.swipes) == 6 and names.count("tech_node") == 0  # 2 per tab, within the cap of 12
+    assert names.count("tech_economy_tab") == 1 and names.count("tech_battle_tab") == 1
+
+
+def test_tree_opening_on_the_wanted_tab_taps_no_tab(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 100, 70, 46, HOME],
+                                 cfg={"tabs": ["economy", "growth"]})
+    task.run(ctx)
+    assert names[3:] == ["tech_node", "Research", "research_help"], names
+
+
+def test_tree_opening_on_economy_taps_growth_first_by_default_order(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 100, 40, 70, 46, HOME],
+                                 cfg={"tabs": ["growth", "economy", "battle"]})
+    task.run(ctx)
+    assert names[3] == "tech_growth_tab" and "tech_economy_tab" not in names
+
+
+def test_a_tab_that_did_not_change_is_not_tapped_again(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, 41, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy"]})
+    result = task.run(ctx)
+    assert names.count("tech_economy_tab") == 1 and "tech_node" not in names
+    assert result.status == "skipped"
+
+
+def test_blocked_or_short_nodes_on_one_tab_fall_through_to_the_next_tab(tmp_path, monkeypatch):
+    install(monkeypatch)
+    # Growth: Ward blocked (no button), Tool short; then Economy node researched
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_NOBUTTON, 40, POPUP_SHORT,
+                                            40, 100, 70, 46, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy"]})
+    task.run(ctx)
+    assert names[3:] == ["tech_node", "dialog_close_x", "tech_node", "dialog_close_x",
+                         "tech_economy_tab", "tech_node", "Research", "research_help"], names
+
+
+def test_unknown_screen_after_a_tab_tap_backs_out(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 41, UNKNOWN, UNKNOWN, UNKNOWN, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy"]})
+    result = task.run(ctx)
+    assert "Research" not in names and dev.backs >= 1 and result.status in ("aborted", "skipped")

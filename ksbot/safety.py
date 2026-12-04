@@ -20,6 +20,7 @@ NAV_TARGETS = frozenset({
     # tech research only: the Academy menu's Research hex, a node of the Growth tree, and the
     # teal Help button of the research-in-progress bar (never the red "-" cancel button)
     "menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
+    "tech_economy_tab", "tech_battle_tab",
 })
 
 # Matched case-insensitively against every token. Leading \b on short words avoids
@@ -75,7 +76,7 @@ class Budget:
     """Caps taps per cycle and per rolling hour."""
 
     def __init__(self, max_per_cycle: int, max_per_hour: int,
-                 clock: Callable[[], float] = time.monotonic, max_swipes_per_cycle: int = 8) -> None:
+                 clock: Callable[[], float] = time.monotonic, max_swipes_per_cycle: int = 12) -> None:
         self.max_per_cycle = max_per_cycle
         self.max_per_hour = max_per_hour
         self.max_swipes_per_cycle = max_swipes_per_cycle

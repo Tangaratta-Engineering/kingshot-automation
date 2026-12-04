@@ -96,7 +96,7 @@ def test_other_tab_selected_is_still_the_tree_but_has_no_nodes_and_offers_the_gr
     f = frame(img)
     assert S.identify(f) is Screen.TECH_TREE
     assert S.selected_tab(img, ocr(img)) == "economy"
-    assert S.find_tech_nodes(f) == []  # node selection is Growth-only
+    assert len(S.find_tech_nodes(f)) == 6  # nodes are read on whichever tab is selected
     tab = S.find_growth_tab(f)
     assert tab.name == "tech_growth_tab" and tab.box[0] < 140 < tab.box[0] + tab.box[2]
     assert not boxes_overlap(tab.box, find_text(ocr(img), r"^economy$")[0].box)

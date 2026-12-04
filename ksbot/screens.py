@@ -1302,17 +1302,28 @@ def _tech_tree_anchor(image: np.ndarray, tokens: list[OcrToken]) -> bool:
     return "growth" in tabs and len(tabs) >= 2 and selected_tab(image, tokens) is not None
 
 
-def find_growth_tab(frame: Frame) -> Target | None:
-    """The Growth tab (nav "tech_growth_tab"), offered ONLY on a tech-tree screen whose selected
-    tab is another one (the game opens on the last viewed tab). Box = the tab body around its
-    label, clear of the Economy tab."""
-    tokens = ocr(frame.image)
-    if not _tech_tree_anchor(frame.image, tokens) or selected_tab(frame.image, tokens) == "growth":
+TECH_TABS = ("growth", "economy", "battle")  # "Battle" is the third tab (the user calls it War)
+
+
+def find_tech_tab(frame: Frame, tab: str) -> Target | None:
+    """A tree tab (nav "tech_growth_tab" / "tech_economy_tab" / "tech_battle_tab"), offered ONLY
+    on a tech-tree screen whose selected tab is a different one (the game opens on the last
+    viewed tab). Box = the tab body around its label, clear of the neighbouring tabs."""
+    if tab not in TECH_TABS:
         return None
-    tok = _first(tokens, r"^growth$", R.TECH_TABS_ROW)
+    tokens = ocr(frame.image)
+    if not _tech_tree_anchor(frame.image, tokens) or selected_tab(frame.image, tokens) == tab:
+        return None
+    tok = _first(tokens, rf"^{tab}$", R.TECH_TABS_ROW)
+    if tok is None:
+        return None
     cx = tok.center[0]
     box = (max(0, cx - 80), 90, 160, 55)
-    return Target("nav", "tech_growth_tab", box, frame.id, (tok.text,), float(tok.score))
+    return Target("nav", f"tech_{tab}_tab", box, frame.id, (tok.text,), float(tok.score))
+
+
+def find_growth_tab(frame: Frame) -> Target | None:
+    return find_tech_tab(frame, "growth")
 
 
 def _tech_popup_anchor(tokens: list[OcrToken]) -> OcrToken | None:
@@ -1345,12 +1356,26 @@ def find_tech_nodes(frame: Frame) -> list[TechNode]:
     teal fill (greyed out), "max" when the badge says MAX (or n >= m), "partial" when the hex is
     cut off by the tab row or the bottom bar. Only "available" nodes carry a tap target."""
     tokens = ocr(frame.image)
-    if not _tech_tree_anchor(frame.image, tokens) or selected_tab(frame.image, tokens) != "growth":
-        return []  # node selection is Growth-only
+    if not _tech_tree_anchor(frame.image, tokens):
+        return []  # works on whichever tab is selected
     limit = R.TECH_BAR_AREA[1] if _tech_bar_visible(tokens) else R.TECH_TREE_BOTTOM
     hsv = cv2.cvtColor(frame.image, cv2.COLOR_BGR2HSV)
     nodes: list[tuple[tuple[int, int], TechNode]] = []
-    for badge in tokens:
+    badges = [t for t in tokens if _TECH_BADGE.match(t.compact)]
+    # The full-frame pass sometimes skips a small "1/3" pill: read the strip above every caption
+    # that has no badge yet (captions are the only other text inside the tree card).
+    for cap in tokens:
+        if (not re.search(r"[a-z]{4}", cap.text, re.IGNORECASE) or cap in badges or cap.box[2] < 60
+                or not (R.TECH_TREE_TOP + 20 <= cap.center[1] < limit + 45) or cap.center[0] < 40):
+            continue
+        if any(abs(b.center[0] - cap.center[0]) <= 70 and 10 <= cap.box[1] - b.box[1] <= 55
+               for b in badges):
+            continue
+        for t in ocr_crop(frame.image, (cap.center[0] - 50, cap.box[1] - 45, 100, 42)):
+            if _TECH_BADGE.match(t.compact):
+                badges.append(t)
+                break
+    for badge in badges:
         m = _TECH_BADGE.match(badge.compact)
         if not m or badge.box[2] > 90 or badge.box[3] > 40 or not (
                 R.TECH_TREE_TOP <= badge.center[1] <= R.TECH_BAR_AREA[1] + R.TECH_BAR_AREA[3]):

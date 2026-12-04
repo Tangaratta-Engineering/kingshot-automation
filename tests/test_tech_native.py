@@ -170,7 +170,7 @@ def test_native_economy_bar_name_countdown_help_and_cancel_never_returned(tmp_pa
     assert h.name == "research_help" and h.texts == ("Help",) and h.box[0] > 480 and h.box[1] > 1100
     cancel = (108, 1138, 38, 36)  # the red "-" at the bar's icon corner
     assert not boxes_overlap(h.box, cancel) and h.box[0] - (cancel[0] + cancel[2]) > 300
-    assert S.find_tech_nodes(f) == []  # Economy: no node selection
+    assert len(S.find_tech_nodes(f)) == 5  # nodes are read on any tab
     assert S.find_growth_tab(f).name == "tech_growth_tab"
     dev, gate = gate_dev(tmp_path, [f.image])
     f = dev.screenshot()
@@ -204,7 +204,8 @@ def test_swipe_refused_on_native_non_tree_captures_and_allowed_on_the_trees(tmp_
 
 
 def make_ctx(tmp_path, frames, cfg=None):
-    config = config_from_dict({"tasks": {"tech_research": {"enabled": True, **(cfg or {})}}}, root=tmp_path)
+    config = config_from_dict({"tasks": {"tech_research": {"enabled": True, "tabs": ["growth"],
+                                                           **(cfg or {})}}}, root=tmp_path)
     dev, gate = gate_dev(tmp_path, frames, advance=True)
     ctx = Context(device=dev, gate=gate, config=config, state=State(), log=logging.getLogger("test"),
                   live=True, now=lambda: T0, sleep=lambda s: None, rng=random.Random(2))
@@ -280,3 +281,82 @@ def test_flow_growth_tab_tapped_once_only(tmp_path):
     task, ctx, dev, names = make_ctx(tmp_path, frames)
     task.run(ctx)
     assert names.count("tech_growth_tab") == 1 and dev.swipes == [] and "tech_node" not in names
+
+
+# ------------------------------------------------------------------ Economy / Battle tabs
+
+
+def test_native_economy_nodes_are_found_on_the_economy_tab():
+    f = fr("tech_tree_economy_in_progress_native")
+    nodes = S.find_tech_nodes(f)
+    assert [(n.level, n.max_level) for n in nodes] == [(2, 3), (1, 3), (1, 3), (1, 3), (1, 3)]
+    assert nodes[0].state == "partial" and nodes[0].target is None  # cut off by the tab row
+    assert [n.state for n in nodes[1:]] == ["available"] * 4
+    ys = [n.box[1] for n in nodes]
+    assert ys == sorted(ys)
+    assert [n.name[:4] for n in nodes[1:]] == ["Wood", "Food", "Wood", "Ston"]
+
+
+def _recolour_tabs(name, selected):
+    im = img(name).copy()
+    tokens = ocr(im)
+    tan, cream = im[130, 20].copy(), None
+    for tab in ("growth", "economy", "battle"):
+        tok = find_text(tokens, rf"^{tab}$")[0]
+        x, y = tok.box[0] - 30, tok.center[1] - 14
+        patch = im[y:y + 28, x:x + 28]
+        if tab == "economy":
+            sel_color = im[y + 14, x + 10].copy()  # economy is the selected (cream) tab here
+        if tab != "economy":
+            tan = im[y + 14, x + 10].copy()
+    for tab in ("growth", "economy", "battle"):
+        tok = find_text(tokens, rf"^{tab}$")[0]
+        x, y = tok.box[0] - 30, tok.center[1] - 14
+        im[y:y + 28, x:x + 28] = sel_color if tab == selected else tan
+    return im
+
+
+def test_synthetic_battle_tab_selected_and_tab_targets():
+    im = _recolour_tabs("tech_tree_economy_in_progress_native", "battle")
+    f = Frame(im, 1, NOW)
+    assert S.identify(f) is Screen.TECH_TREE and S.selected_tab(im, ocr(im)) == "battle"
+    assert S.find_tech_tab(f, "battle") is None
+    g, e = S.find_tech_tab(f, "growth"), S.find_tech_tab(f, "economy")
+    assert g.name == "tech_growth_tab" and e.name == "tech_economy_tab"
+    assert not boxes_overlap(g.box, e.box) and g.box[0] < e.box[0]
+    assert len(S.find_tech_nodes(f)) == 5 and S.parse_research_bar(f).name == "Wood Gathering I"
+
+
+def test_tab_targets_only_on_tree_screens_and_never_for_the_selected_tab():
+    for name in ("tech_panel_idle_native", "tech_popup_blocked_native", "tech_popup_available_native"):
+        f = fr(name)
+        assert all(S.find_tech_tab(f, t) is None for t in S.TECH_TABS)
+    f = fr("tech_tree_top_native")
+    assert S.find_tech_tab(f, "growth") is None
+    assert S.find_tech_tab(f, "economy") is not None and S.find_tech_tab(f, "battle") is not None
+    assert S.find_tech_tab(f, "war") is None
+
+
+def test_native_tab_taps_pass_the_gate(tmp_path):
+    dev, gate = gate_dev(tmp_path, [img("tech_tree_top_native")])
+    f = dev.screenshot()
+    for tab in ("economy", "battle"):
+        t = S.find_tech_tab(f, tab)
+        assert gate.tap(t, reason="t").refused is None, tab
+    assert dev.taps[0][0] < 460 and dev.taps[1][0] > 480 and all(y < 160 for _, y in dev.taps)
+
+
+def test_flow_growth_empty_swipe_stuck_then_economy_node_researched(tmp_path):
+    frames = [cv2.imread(str(HOME)), n("tech_panel_idle_native"), cv2.imread(str(MENU)),
+              n("tech_tree_top_native"),  # Growth: all MAX -> swipe
+              n("tech_tree_top_native"),  # did not move -> no research on Growth
+              n("tech_tree_economy_in_progress_native"),  # after the Economy tab tap
+              n("tech_popup_available_native"), n("tech_tree_economy_in_progress_native"),
+              cv2.imread(str(HOME))]
+    task, ctx, dev, names = make_ctx(tmp_path, frames, cfg={"tabs": ["growth", "economy"]})
+    result = task.run(ctx)
+    assert names[:4] == ["panel_open_tab", "queue_arrow", "menu_research_hex", "tech_economy_tab"], names
+    assert len(dev.swipes) == 1
+    assert names[4:] == ["tech_node", "Research", "research_help"], names
+    assert result.status == "ok" and ctx.state.research_end == T0 + timedelta(seconds=27)
+    assert not {"Finish", "Go", "Speedups", "Cancel"} & set(names)

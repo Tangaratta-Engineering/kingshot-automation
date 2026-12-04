@@ -35,7 +35,8 @@ log = logging.getLogger("ksbot.tech_research")
 ALLOWED_BUTTONS = frozenset({"Research"})
 ALLOWED_NAV = frozenset({
     "panel_open_tab", "panel_close_tab", "panel_town_tab", "queue_arrow", "queue_check",
-    "building_at_camera", "menu_research_hex", "tech_node", "research_help", "tech_growth_tab", "dialog_close_x",
+    "building_at_camera", "menu_research_hex", "tech_node", "research_help", "tech_growth_tab", "tech_economy_tab",
+    "tech_battle_tab", "dialog_close_x",
     "back_arrow",
 })
 GRACE_SECONDS = 3.0
@@ -187,54 +188,79 @@ class TechResearchTask:
         if screen != Screen.TECH_TREE:
             return self._abort(ctx, f"expected the Tech Research tree, saw {screen.name}; "
                                "not touching anything unrecognised")
-        tab = screens.find_growth_tab(frame)
-        if tab is not None:  # the game opened on the last viewed tab (Economy / Battle)
-            ctx.log.info("tech research: tree opened on another tab; tapping Growth once")
-            self._tap(ctx, tab, "Growth tab")
-            frame, screen = self._resolve(ctx, {Screen.TECH_TREE, Screen.UNKNOWN}, {Screen.TECH_TREE})
-            if screen != Screen.TECH_TREE or screens.find_growth_tab(frame) is not None:
-                return self._abort(ctx, "the Growth tab did not open; not tapping again")
-        return self._research_from_tree(ctx, frame)
+        return self._research_over_tabs(ctx, frame)
 
-    def _research_from_tree(self, ctx: Context, frame: Frame) -> bool:
+    def _research_over_tabs(self, ctx: Context, frame: Frame) -> bool:
+        """Try each configured tab in order (select it, scan, bounded swipes, nodes) and stop at
+        the first research that starts. The tree opens on the last viewed tab, so the selected
+        tab is read first and tapped only when it is not the wanted one (once per tab)."""
+        for tab in self.config.tasks.tech_research.tabs:
+            if screens.selected_tab(frame.image, screens.ocr(frame.image)) != tab:
+                target = screens.find_tech_tab(frame, tab)
+                if target is None:
+                    ctx.log.info("tech research: no %s tab to tap; skipping it", tab)
+                    continue
+                ctx.log.info("tech research: opening the %s tab", tab)
+                self._tap(ctx, target, f"{tab} tab")
+                frame, screen = self._resolve(ctx, {Screen.TECH_TREE, Screen.UNKNOWN},
+                                              {Screen.TECH_TREE})
+                if screen != Screen.TECH_TREE:
+                    return self._abort(ctx, f"expected the tree after the {tab} tab, saw "
+                                       f"{screen.name}")
+                if screens.selected_tab(frame.image, screens.ocr(frame.image)) != tab:
+                    ctx.log.info("tech research: the %s tab did not open; not tapping it again", tab)
+                    continue
+            outcome, frame = self._research_on_tab(ctx, frame, tab)
+            if outcome == "started":
+                return True
+            if outcome == "abort":
+                return False
+        ctx.log.info("tech research: no research available on any tree (%s)",
+                     ", ".join(self.config.tasks.tech_research.tabs))
+        return False
+
+    def _research_on_tab(self, ctx: Context, frame: Frame, tab: str):
+        """First available node top to bottom, bounded swipes (budget per tab). Returns
+        ("started" | "none" | "abort", last frame)."""
         cfg = self.config.tasks.tech_research
         tried: set = set()
         swipes = 0
         while True:
             nodes = screens.find_tech_nodes(frame)
-            states = [n.state for n in nodes]
-            ctx.log.info("tech tree: %d node(s) %s", len(nodes), states)
+            ctx.log.info("tech tree [%s]: %d node(s) %s", tab, len(nodes), [n.state for n in nodes])
             cand = next((n for n in nodes if n.state == "available" and n.target is not None
                          and (n.name, n.level) not in tried), None)
             if cand is not None:
                 tried.add((cand.name, cand.level))
-                ctx.log.info("tech tree: trying %r (%s/%s)", cand.name, cand.level, cand.max_level)
+                ctx.log.info("tech tree [%s]: trying %r (%s/%s)", tab, cand.name, cand.level,
+                             cand.max_level)
                 outcome = self._try_node(ctx, cand)
                 if outcome == "started":
-                    return True
+                    return "started", frame
                 if outcome == "abort":
-                    return False
+                    return "abort", frame
                 frame, screen = navigation.screenshot_and_identify(ctx)  # back on the tree
                 if screen != Screen.TECH_TREE:
-                    return self._abort(ctx, f"expected the tree after closing the popup, saw "
-                                       f"{screen.name}")
+                    self._abort(ctx, f"expected the tree after closing the popup, saw {screen.name}")
+                    return "abort", frame
                 continue
             if swipes >= cfg.max_swipes:
-                ctx.log.info("tech research: no research available (%d node(s) seen, %d swipe(s) "
-                             "used)", len(nodes), swipes)
-                return False
+                ctx.log.info("tech research: no research available on the %s tree (%d node(s) "
+                             "seen, %d swipe(s) used)", tab, len(nodes), swipes)
+                return "none", frame
             swipes += 1
             before = frame
-            ctx.log.info("tech tree: nothing available on screen; swiping down (%d/%d)", swipes,
-                         cfg.max_swipes)
-            navigation.swipe(ctx, f"scroll the tech tree, {swipes}/{cfg.max_swipes}")
+            ctx.log.info("tech tree [%s]: nothing available on screen; swiping down (%d/%d)", tab,
+                         swipes, cfg.max_swipes)
+            navigation.swipe(ctx, f"scroll the {tab} tree, {swipes}/{cfg.max_swipes}")
             frame, screen = navigation.screenshot_and_identify(ctx)
             if screen != Screen.TECH_TREE:
-                return self._abort(ctx, f"expected the tree after a swipe, saw {screen.name}")
+                self._abort(ctx, f"expected the tree after a swipe, saw {screen.name}")
+                return "abort", frame
             if not screens.tree_moved(before, frame):
-                ctx.log.info("tech research: the tree did not move after the swipe; giving up "
-                             "(no research available)")
-                return False
+                ctx.log.info("tech research: the %s tree did not move after the swipe; no research "
+                             "available on it", tab)
+                return "none", frame
 
     def _try_node(self, ctx: Context, node) -> str:
         """Tap a node, judge its popup. "started" | "skipped" (popup closed, tree again) |

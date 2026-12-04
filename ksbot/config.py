@@ -31,6 +31,10 @@ def _check(section: str, name: str, value: Any, default: Any) -> Any:
     elif isinstance(default, str):
         if not isinstance(value, str) or not value:
             raise ConfigError(f"{where}: expected a non-empty string, got {value!r}")
+    elif isinstance(default, tuple) and default and isinstance(default[0], str):
+        if not (isinstance(value, (list, tuple)) and value and all(isinstance(v, str) for v in value)):
+            raise ConfigError(f"{where}: expected a non-empty list of names, got {value!r}")
+        value = tuple(value)
     elif isinstance(default, tuple):
         ok = (
             isinstance(value, (list, tuple))
@@ -158,12 +162,19 @@ class TroopTrainingConfig:
 @dataclass
 class TechResearchConfig:
     enabled: bool = False  # NOT verified live yet: stays off until a watched live run succeeds
-    max_swipes: int = 4  # bounded downward drags per attempt when no node is available on screen
+    max_swipes: int = 4  # bounded downward drags PER TAB when no node is available on screen
     tap_help: bool = True  # tap the teal Help button once after a research starts
+    # trees to try, in order, until one research starts ("battle" is the third tab, the War tree)
+    tabs: tuple = ("growth", "economy", "battle")
 
     def __post_init__(self) -> None:
-        if not 0 <= self.max_swipes <= 8:
-            raise ConfigError("tasks.tech_research.max_swipes must be between 0 and 8")
+        # 3 tabs x 4 swipes = the gate's hard cap of 12 swipes per cycle
+        if not 0 <= self.max_swipes <= 4:
+            raise ConfigError("tasks.tech_research.max_swipes must be between 0 and 4")
+        bad = [t for t in self.tabs if t not in ("growth", "economy", "battle")]
+        if bad or len(set(self.tabs)) != len(self.tabs):
+            raise ConfigError("tasks.tech_research.tabs: use growth / economy / battle, each once "
+                              f"(got {list(self.tabs)})")
 
 
 @dataclass
