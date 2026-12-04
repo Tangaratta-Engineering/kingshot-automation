@@ -5,16 +5,23 @@ end time). If it is Idle (or Completed: collect through the tick hex and the bui
 camera first, exactly like troop training): tap its arrow, which moves the camera to the Academy
 and shows the floating Details / Upgrade / Research menu; tap the Research hex; on the Growth tree
 pick the FIRST available node top to bottom (skip MAX, locked and cut-off nodes); tap it; on the
-node popup check the cost (a shortfall, an unreadable cost or a missing teal Research button
-means: close the popup and try the next node; never buy, never gems) and tap the teal Research
+node popup check the cost (an unreadable cost or a missing teal Research button means: close
+the popup and try the next node; never buy, never gems). A SHORT cost with the teal Research
+button present goes through the same resource flow as construction: tap Research (it spends
+nothing when short), expect the "Get More" dialog, tap "Replenish All" ONCE (never a per-item
+"Use", never anything with a gem price), close the dialog and re-read the popup; if the cost is
+now met tap Research once more, otherwise close the popup and try the next node. At most one
+Replenish All per node, and `tasks.tech_research.max_replenish_per_day` per day (0 = never: a
+short node is simply skipped and Research is not tapped). Otherwise tap the teal Research
 button; read the countdown on the in-progress bar as the end time and tap its teal Help button
 once (if `tap_help`). When nothing is available on screen the task swipes down, at most
 `max_swipes` times, only on the tree, checking by frame difference that the tree moved, then
 gives up with a log line.
 
-Only the button named "Research" (the popup's) and navigation targets are ever tapped. The
-orange Finish (gems), the red "-" cancel button, Speedups and every other button are refused by
-`_tap` even if a buggy parser returned them. Anything unexpected (unknown screen, an unread
+Only the buttons named "Research" (the popup's) and, inside the shortfall flow only, "Replenish
+All", plus navigation targets, are ever tapped. The orange Finish (gems), the red "-" cancel
+button, Speedups, "Use", "Go" and every other button are refused by `_tap` even if a buggy
+parser returned them. Anything unexpected (unknown screen, an unread
 popup) backs out through navigation.ensure_home (bounded Android BACK on unknown screens,
 never a tap).
 """
@@ -46,6 +53,9 @@ _AFTER_ARROW = {Screen.BUILDING_MENU, Screen.TECH_TREE, Screen.TECH_NODE_POPUP, 
 _AFTER_HEX = {Screen.TECH_TREE, Screen.BUILDING_MENU, Screen.HOME, Screen.UNKNOWN}
 _AFTER_NODE = {Screen.TECH_NODE_POPUP, Screen.TECH_TREE, Screen.UNKNOWN}
 _AFTER_RESEARCH = {Screen.TECH_TREE, Screen.TECH_NODE_POPUP, Screen.HOME, Screen.UNKNOWN}
+_AFTER_SHORT_RESEARCH = _AFTER_RESEARCH | {Screen.GET_MORE}
+_AFTER_REPLENISH = {Screen.GET_MORE, Screen.TECH_NODE_POPUP, Screen.TECH_TREE, Screen.UNKNOWN}
+_AFTER_LEAVE_GET_MORE = {Screen.TECH_NODE_POPUP, Screen.TECH_TREE, Screen.UNKNOWN}
 
 
 class TechResearchTask:
@@ -280,6 +290,8 @@ class TechResearchTask:
             self._abort(ctx, f"unexpected screen {screen.name} after tapping a node")
             return "abort"
         popup = screens.parse_tech_popup(frame)
+        if self._can_replenish_for(ctx, popup):
+            return self._try_short_node(ctx, node, popup)
         problem = self._popup_problem(popup)
         if problem:
             ctx.log.info("tech tree: %r skipped: %s", node.name, problem)
@@ -287,6 +299,10 @@ class TechResearchTask:
             return "skipped"
         ctx.log.info("tech tree: researching %r, takes %s", popup.title, popup.duration)
         self._tap(ctx, popup.research_button, f"Research, {popup.title}")
+        return self._after_research(ctx, popup)
+
+    def _after_research(self, ctx: Context, popup) -> str:
+        """Research was tapped on a popup whose cost is met: expect the tree with the bar."""
         frame, screen = self._resolve(ctx, _AFTER_RESEARCH, {Screen.TECH_TREE})
         if screen == Screen.TECH_NODE_POPUP:
             self._abort(ctx, "Research was tapped but the popup is still open; not tapping again")
@@ -312,6 +328,84 @@ class TechResearchTask:
                         raise
                     ctx.log.info("tech research: Help not tapped (%s); the research is running", e)
         return "started"
+
+    # ------------------------------------------------------------ short cost: Replenish All
+    def _can_replenish_for(self, ctx: Context, popup) -> bool:
+        """A readable popup with a SHORT cost and the teal Research button, while today's
+        Replenish All budget is not used up. Anything else keeps the plain skip behaviour."""
+        if popup is None or not popup.shortfall or not popup.costs or popup.research_button is None:
+            return False
+        cap = self.config.tasks.tech_research.max_replenish_per_day
+        used = ctx.state.counter("replenish", ctx.now().date())  # the counter construction uses
+        if cap <= 0 or used >= cap:
+            ctx.log.info("tech tree: short cost, Replenish All not allowed (cap %d, used %d); "
+                         "skipping the node", cap, used)
+            return False
+        return True
+
+    def _try_short_node(self, ctx: Context, node, popup) -> str:
+        """Short cost: Research (spends nothing) -> Get More -> Replenish All once -> close the
+        dialog -> popup again -> Research once more if the cost is now met. Anything else closes
+        the popup (skipped) or backs out (abort)."""
+        ctx.log.info("tech tree: %r has a short cost; Research -> Get More -> Replenish All once",
+                     node.name)
+        self._tap(ctx, popup.research_button, f"Research (short cost), {popup.title}")
+        frame, screen = self._resolve(ctx, _AFTER_SHORT_RESEARCH, {Screen.TECH_TREE, Screen.GET_MORE})
+        if screen == Screen.TECH_NODE_POPUP:
+            ctx.log.info("tech tree: %r: Research on a short cost showed no Get More; closing", node.name)
+            frame, _ = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+            self._close_popup(ctx, screens.parse_tech_popup(frame))
+            return "skipped"
+        if screen == Screen.TECH_TREE:  # it started after all
+            return self._after_research(ctx, popup)
+        if screen != Screen.GET_MORE:
+            self._abort(ctx, f"unexpected screen {screen.name} after Research on a short cost")
+            return "abort"
+        info = screens.parse_get_more(frame)
+        if info is None or info.replenish_all is None:
+            ctx.log.info("tech tree: %r: no Replenish All on Get More; leaving it", node.name)
+            return self._leave_get_more(ctx, frame, node, retry=False)
+        ctx.log.info("tech tree: %s have %s need %s", info.resource or "?", info.have, info.need)
+        self._tap(ctx, info.replenish_all, f"Replenish All ({info.resource or 'resource'})",
+                  allow_replenish=True)
+        ctx.state.bump("replenish", ctx.now().date())
+        frame, screen = self._resolve(ctx, _AFTER_REPLENISH, {Screen.TECH_NODE_POPUP, Screen.TECH_TREE,
+                                                              Screen.UNKNOWN})
+        if screen == Screen.GET_MORE:  # the dialog stays open: close it (X, else bounded BACK)
+            frame, screen = navigation.screenshot_and_identify(ctx)  # fresh frame for the gate
+            if screen != Screen.GET_MORE:
+                return self._after_get_more(ctx, frame, screen, node, retry=True)
+            return self._leave_get_more(ctx, frame, node, retry=True)
+        return self._after_get_more(ctx, frame, screen, node, retry=True)
+
+    def _leave_get_more(self, ctx: Context, frame: Frame, node, retry: bool) -> str:
+        info = screens.parse_get_more(frame)
+        x = getattr(info, "close_x", None)
+        if x is not None:
+            self._tap(ctx, x, "close Get More dialog")
+        else:
+            navigation.back(ctx, "close Get More dialog")
+        frame, screen = self._resolve(ctx, _AFTER_LEAVE_GET_MORE, {Screen.TECH_NODE_POPUP,
+                                                                    Screen.TECH_TREE})
+        return self._after_get_more(ctx, frame, screen, node, retry)
+
+    def _after_get_more(self, ctx: Context, frame: Frame, screen: Screen, node, retry: bool) -> str:
+        """Back from the dialog: the popup (re-read it; Research once more if met and `retry`,
+        else close it) or the tree. Never taps Replenish All again."""
+        if screen == Screen.TECH_TREE:
+            return "skipped"
+        if screen != Screen.TECH_NODE_POPUP:
+            self._abort(ctx, f"unexpected screen {screen.name} after the Get More dialog")
+            return "abort"
+        again = screens.parse_tech_popup(frame)
+        problem = "no Replenish All taken" if not retry else self._popup_problem(again)
+        if problem:
+            ctx.log.info("tech tree: %r skipped: %s", node.name, problem)
+            self._close_popup(ctx, again)
+            return "skipped"
+        ctx.log.info("tech tree: cost now met for %r; tapping Research once more", node.name)
+        self._tap(ctx, again.research_button, f"Research after Replenish All, {again.title}")
+        return self._after_research(ctx, again)
 
     @staticmethod
     def _popup_problem(popup) -> str | None:
@@ -343,11 +437,15 @@ class TechResearchTask:
         return False
 
     # ------------------------------------------------------------ helpers
-    def _tap(self, ctx: Context, target: Target | None, reason: str) -> None:
-        """The only tap path of this task. Buttons other than Research never get through."""
+    def _tap(self, ctx: Context, target: Target | None, reason: str,
+             allow_replenish: bool = False) -> None:
+        """The only tap path of this task. Buttons other than Research never get through;
+        "Replenish All" only when the shortfall flow asks for it (allow_replenish)."""
         if target is not None:
             if target.kind == "button":
-                if target.name not in ALLOWED_BUTTONS:
+                if target.name == "Replenish All" and allow_replenish:
+                    pass
+                elif target.name not in ALLOWED_BUTTONS:
                     raise NavigationError(f"refused: tech research never taps button "
                                           f"{target.name!r} ({reason})")
             elif target.kind == "nav":

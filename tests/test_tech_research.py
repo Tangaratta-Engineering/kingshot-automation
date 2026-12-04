@@ -14,7 +14,7 @@ from ksbot.device import FakeDevice, TapGate
 from ksbot.model import Target
 from ksbot.navigation import NavigationError
 from ksbot.safety import Budget
-from ksbot.screens import ResearchBar, Screen, TechNode, TechPopup, TechRow
+from ksbot.screens import GetMoreInfo, ResearchBar, Screen, TechNode, TechPopup, TechRow
 from ksbot.state import State
 from ksbot.tasks import build_tasks
 from ksbot.tasks.base import Context
@@ -79,11 +79,13 @@ BOX_HEX = (449, 692, 72, 72)
 BOX_RESEARCH = (373, 944, 272, 82)
 BOX_HELP = (526, 1161, 162, 70)
 BOX_X = (620, 242, 36, 36)
+BOX_REPLENISH = (200, 1000, 300, 80)
 BOX_BUILDING = (280, 510, 120, 110)
 NODE_BOXES = [(100 + 140 * i, 300 + 60 * i, 64, 64) for i in range(6)]
 
 
-def install(monkeypatch, *, bar=True, bubble=False, popups=None, panels=None, close_x=True):
+def install(monkeypatch, *, bar=True, bubble=False, popups=None, panels=None, close_x=True,
+            get_more_ok=True, replenish_btn=True):
     monkeypatch.setattr(screens, "identify", lambda f: getattr(Screen, SCREEN_NAME[mark(f)]))
     monkeypatch.setattr(screens, "tree_moved", lambda a, b: mark(a) != mark(b))
     monkeypatch.setattr(screens, "ocr", lambda image, region=None: [])
@@ -119,6 +121,14 @@ def install(monkeypatch, *, bar=True, bubble=False, popups=None, panels=None, cl
         return TechPopup("Tool Enhancement III", [object()] * c["costs"], c["shortfall"], button,
                          DURATION, True, nav(f, "dialog_close_x", BOX_X) if close_x else None)
 
+    def get_more(f):
+        if not get_more_ok:
+            return None
+        return GetMoreInfo("Iron", 5, 110, [], Target("button", "Replenish All", BOX_REPLENISH, f.id,
+                                                      ("Replenish All",)) if replenish_btn else None,
+                           nav(f, "dialog_close_x", BOX_X) if close_x else None)
+
+    monkeypatch.setattr(screens, "parse_get_more", get_more)
     monkeypatch.setattr(screens, "parse_tech_row", row)
     monkeypatch.setattr(screens, "find_tech_nodes", nodes)
     monkeypatch.setattr(screens, "parse_tech_popup", popup)
@@ -244,8 +254,9 @@ def test_max_swipes_zero_never_swipes(tmp_path, monkeypatch):
 
 def test_short_cost_closes_the_popup_and_tries_the_next_node(tmp_path, monkeypatch):
     install(monkeypatch, popups={})
-    # Ward popup is short -> X -> tree again -> Tool popup ok -> Research
-    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_SHORT, 40, 70, 46, HOME])
+    # replenishing off: Ward popup is short -> X -> tree again -> Tool popup ok -> Research
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_SHORT, 40, 70, 46, HOME],
+                                 cfg={"max_replenish_per_day": 0})
     result = task.run(ctx)
     assert names == ["panel_open_tab", "queue_arrow", "menu_research_hex", "tech_node",
                      "dialog_close_x", "tech_node", "Research", "research_help"]
@@ -256,7 +267,7 @@ def test_short_cost_closes_the_popup_and_tries_the_next_node(tmp_path, monkeypat
 def test_short_cost_on_every_node_starts_nothing_and_never_taps_research(tmp_path, monkeypatch):
     install(monkeypatch)
     task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_SHORT, 40, POPUP_SHORT,
-                                            40, HOME], cfg={"max_swipes": 0})
+                                            40, HOME], cfg={"max_swipes": 0, "max_replenish_per_day": 0})
     result = task.run(ctx)
     assert "Research" not in names and names.count("dialog_close_x") == 2
     assert result.status == "skipped" and ctx.state.research_idle is True
@@ -274,7 +285,7 @@ def test_no_research_button_or_unreadable_cost_skips_the_node(tmp_path, monkeypa
 def test_closing_the_popup_uses_back_when_there_is_no_x(tmp_path, monkeypatch):
     install(monkeypatch, close_x=False)
     task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_SHORT, 40, HOME],
-                                 cfg={"max_swipes": 0})
+                                 cfg={"max_swipes": 0, "max_replenish_per_day": 0})
     task.run(ctx)
     assert dev.backs >= 1 and "dialog_close_x" not in names
 
@@ -482,16 +493,18 @@ def test_next_due_rules(tmp_path):
 # ------------------------------------------------------------------ config / state / registry
 
 
-def test_config_default_is_off_and_defaults(tmp_path):
+def test_config_default_is_on_and_defaults(tmp_path):
     c = config_from_dict({})
     t = c.tasks.tech_research
-    assert (t.enabled, t.max_swipes, t.tap_help) == (False, 4, True)
+    assert (t.enabled, t.max_swipes, t.tap_help, t.max_replenish_per_day) == (True, 4, True, 10)
+    assert t.tabs == ("growth", "economy", "battle")
 
 
-def test_shipped_config_keeps_tech_research_off():
+def test_shipped_config_has_tech_research_on_like_the_defaults():
     from pathlib import Path
     c = load_config(Path(__file__).resolve().parent.parent / "config.yml")
-    assert c.tasks.tech_research.enabled is False and c.tasks.tech_research.max_swipes == 4
+    t = c.tasks.tech_research
+    assert t.enabled is True and t.max_swipes == 4 and t.max_replenish_per_day == 10
 
 
 def test_config_override_and_validation():
@@ -504,7 +517,9 @@ def test_config_override_and_validation():
     for raw in ({"enabled": "yes"}, {"max_swipes": -1}, {"max_swipes": 5}, {"max_swipes": 9},
                 {"tabs": []}, {"tabs": ["war"]}, {"tabs": ["growth", "growth"]}, {"tabs": "growth"},
                 {"tabs": [1]}, {"max_swipes": "4"},
-                {"max_swipes": True}, {"tap_help": 1}, {"bogus": 1}):
+                {"max_swipes": True}, {"tap_help": 1}, {"bogus": 1},
+                {"max_replenish_per_day": -1}, {"max_replenish_per_day": "5"},
+                {"max_replenish_per_day": True}):
         with pytest.raises(ConfigError):
             config_from_dict({"tasks": {"tech_research": raw}})
 
@@ -522,9 +537,9 @@ def test_state_round_trip_and_old_files_load(tmp_path):
 
 
 def test_registry_builds_tech_research_only_when_enabled_and_after_troop_training(tmp_path):
-    assert "tech_research" not in [t.name for t in build_tasks(config_from_dict({}, root=tmp_path))]
-    cfg = config_from_dict({"tasks": {"tech_research": {"enabled": True}}}, root=tmp_path)
-    names = [t.name for t in build_tasks(cfg)]
+    off = config_from_dict({"tasks": {"tech_research": {"enabled": False}}}, root=tmp_path)
+    assert "tech_research" not in [t.name for t in build_tasks(off)]
+    names = [t.name for t in build_tasks(config_from_dict({}, root=tmp_path))]
     assert names.index("tech_research") == names.index("troop_training") + 1
 
 
@@ -658,7 +673,7 @@ def test_blocked_or_short_nodes_on_one_tab_fall_through_to_the_next_tab(tmp_path
     # Growth: Ward blocked (no button), Tool short; then Economy node researched
     task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, POPUP_NOBUTTON, 40, POPUP_SHORT,
                                             40, 100, 70, 46, HOME],
-                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy"]})
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy"], "max_replenish_per_day": 0})
     task.run(ctx)
     assert names[3:] == ["tech_node", "dialog_close_x", "tech_node", "dialog_close_x",
                          "tech_economy_tab", "tech_node", "Research", "research_help"], names
@@ -670,3 +685,196 @@ def test_unknown_screen_after_a_tab_tap_backs_out(tmp_path, monkeypatch):
                                  cfg={"max_swipes": 0, "tabs": ["growth", "economy"]})
     result = task.run(ctx)
     assert "Research" not in names and dev.backs >= 1 and result.status in ("aborted", "skipped")
+
+
+# ------------------------------------------------------------------ short cost: Research -> Get More -> Replenish All
+# Frames: 40 tree, 71 short popup, 60 Get More dialog, 70 popup with the cost met, 46 tree + bar.
+HEAD = ["panel_open_tab", "queue_arrow", "menu_research_hex", "tech_node"]
+OPEN = [HOME, PANEL_IDLE, MENU, 40]
+
+
+def test_short_cost_replenish_all_then_research_again_and_help(tmp_path, monkeypatch):
+    install(monkeypatch)
+    # dialog closes by itself after Replenish All and the popup shows the cost met
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME])
+    result = task.run(ctx)
+    assert names == HEAD + ["Research", "Replenish All", "Research", "research_help"]
+    assert inside(dev.taps[5], BOX_REPLENISH) and inside(dev.taps[4], BOX_RESEARCH)
+    assert result.status == "ok" and ctx.state.research_end == T0 + BAR_LEFT
+    assert ctx.state.counter("replenish", T0.date()) == 1
+
+
+def test_short_cost_dialog_stays_open_after_replenish_is_closed_with_its_x_then_research(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 60, 70, 46, HOME])
+    result = task.run(ctx)
+    assert names == HEAD + ["Research", "Replenish All", "dialog_close_x", "Research", "research_help"]
+    assert result.status == "ok" and names.count("Replenish All") == 1
+
+
+def test_short_cost_still_short_after_replenish_closes_the_popup_and_tries_the_next_node(tmp_path, monkeypatch):
+    install(monkeypatch)
+    # Ward: short -> Get More -> Replenish -> popup still short -> X -> tree -> Tool popup ok -> Research
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, 70, 46, HOME])
+    result = task.run(ctx)
+    assert names == HEAD + ["Research", "Replenish All", "dialog_close_x", "tech_node", "Research",
+                            "research_help"], names
+    assert names.count("Replenish All") == 1  # the second node was met, no second replenish
+    assert inside(dev.taps[3], NODE_BOXES[2]) and inside(dev.taps[7], NODE_BOXES[3])
+    assert result.status == "ok"
+
+
+def test_at_most_one_replenish_all_per_node_attempt_even_if_still_short(tmp_path, monkeypatch):
+    install(monkeypatch)
+    # both nodes short and stay short: one Replenish All each (two nodes), none repeated per node
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, 71, 60, 71, 40, HOME],
+                                 cfg={"max_swipes": 0})
+    result = task.run(ctx)
+    assert names.count("Research") == 2 and names.count("Replenish All") == 2
+    assert ctx.state.counter("replenish", T0.date()) == 2
+    assert result.status == "skipped" and ctx.state.research_idle is True
+
+
+def test_daily_cap_reached_skips_the_node_without_tapping_research_or_get_more(tmp_path, monkeypatch):
+    install(monkeypatch)
+    st = State()
+    st.bump("replenish", T0.date(), 3)  # shared counter, e.g. construction used 3 already
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 40, 70, 46, HOME], state=st,
+                                 cfg={"max_replenish_per_day": 3})
+    task.run(ctx)
+    assert "Replenish All" not in names and names.count("Research") == 1  # only the met node
+    assert st.counter("replenish", T0.date()) == 3
+
+
+def test_the_cap_counts_construction_replenishes_of_today_only(tmp_path, monkeypatch):
+    install(monkeypatch)
+    st = State()
+    st.bump("replenish", (T0 - timedelta(days=1)).date(), 50)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME], state=st)
+    task.run(ctx)
+    assert names.count("Replenish All") == 1
+
+
+def test_cap_zero_never_replenishes(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 40, 71, 40, HOME],
+                                 cfg={"max_replenish_per_day": 0, "max_swipes": 0})
+    result = task.run(ctx)
+    assert "Replenish All" not in names and "Research" not in names
+    assert result.status == "skipped"
+
+
+def test_replenish_counter_is_bumped_on_the_tap(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert ctx.state.counter("replenish", T0.date()) == 1
+
+
+def test_research_tap_on_short_cost_showing_an_unknown_dialog_backs_out_and_taps_nothing_more(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, UNKNOWN, UNKNOWN, UNKNOWN, HOME])
+    result = task.run(ctx)
+    assert names == HEAD + ["Research"] and dev.backs >= 1
+    assert "Replenish All" not in names and result.status in ("aborted", "failed", "skipped")
+
+
+def test_research_tap_on_short_cost_with_no_screen_change_closes_the_popup_and_goes_on(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 71, 40, 70, 46, HOME])
+    task.run(ctx)
+    assert "Replenish All" not in names and names.count("dialog_close_x") == 1
+    assert names[4:] == ["Research", "dialog_close_x", "tech_node", "Research", "research_help"], names
+
+
+def test_get_more_without_a_replenish_button_is_closed_and_the_node_skipped(tmp_path, monkeypatch):
+    install(monkeypatch, replenish_btn=False)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert "Replenish All" not in names and "dialog_close_x" in names
+    assert ctx.state.counter("replenish", T0.date()) == 0
+
+
+def test_unparsed_get_more_dialog_is_closed_with_back_and_nothing_is_tapped(tmp_path, monkeypatch):
+    install(monkeypatch, get_more_ok=False, close_x=True)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 60, 71, 40, HOME], cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert "Replenish All" not in names and dev.backs >= 1
+
+
+def test_unknown_screen_after_replenish_all_aborts_with_no_further_taps(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, UNKNOWN, UNKNOWN, UNKNOWN, HOME])
+    result = task.run(ctx)
+    assert names == HEAD + ["Research", "Replenish All"] and dev.backs >= 1
+    assert result.status in ("aborted", "skipped", "failed")
+
+
+def test_still_short_popup_is_not_researched_after_replenish_and_research_is_tapped_once_per_node(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 71, 71, HOME], cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert names.count("Research") == 1 and names.count("Replenish All") == 1
+
+
+def test_no_research_button_means_no_replenish_flow_and_the_go_button_is_never_tapped(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [POPUP_NOBUTTON, 40, POPUP_NOBUTTON, 40, HOME],
+                                 cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert "Research" not in names and "Replenish All" not in names and "Go" not in names
+    assert names.count("dialog_close_x") == 2
+
+
+@pytest.mark.parametrize("target", [
+    Target("button", "Finish", BOX_REPLENISH, 1, ("Finish", "326")),
+    Target("button", "Speedups", BOX_REPLENISH, 1, ("Speedups",)),
+    Target("button", "Use", BOX_REPLENISH, 1, ("Use",)),
+    Target("button", "Go", BOX_REPLENISH, 1, ("Go",)),
+    Target("button", "Buy", BOX_REPLENISH, 1, ("Buy",)),
+    Target("button", "Stop", BOX_REPLENISH, 1, ("Stop",)),
+    Target("button", "Cancel", BOX_HELP, 1, ("-",)),
+    Target("button", "Upgrade", BOX_REPLENISH, 1, ("Upgrade",)),
+])
+def test_even_inside_the_replenish_flow_only_replenish_all_and_research_pass(tmp_path, monkeypatch, target):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME])
+    with pytest.raises(NavigationError):
+        task._tap(ctx, target, "test", allow_replenish=True)
+    assert dev.taps == []
+
+
+def test_replenish_all_is_refused_outside_the_shortfall_flow_and_allowed_inside(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, [HOME])
+    dev.screenshot()
+    t = Target("button", "Replenish All", BOX_REPLENISH, dev.last_frame.id, ("Replenish All",))
+    with pytest.raises(NavigationError):
+        task._tap(ctx, t, "test")
+    assert dev.taps == []
+    task._tap(ctx, t, "test", allow_replenish=True)
+    assert len(dev.taps) == 1
+
+
+def test_a_gem_priced_replenish_button_is_still_stopped_by_the_gate(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
+    ctx.gate.gem_check = lambda img, box: box == BOX_REPLENISH
+    task.run(ctx)
+    assert "Replenish All" not in names
+
+
+def test_dry_run_stops_at_the_research_tap_on_a_short_cost(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71], live=False)
+    result = task.run(ctx)
+    assert result.status == "dry_run_stopped" and dev.taps == []
+
+
+def test_troop_training_and_construction_refuse_the_tech_replenish_entry_points(tmp_path):
+    from ksbot.tasks.troop_training import TroopTrainingTask
+    task, ctx, dev, names = make(tmp_path, [HOME])
+    t = Target("button", "Replenish All", BOX_REPLENISH, 1, ("Replenish All",))
+    with pytest.raises(NavigationError):
+        TroopTrainingTask(ctx.config)._tap(ctx, t, "test")
+    assert dev.taps == []

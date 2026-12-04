@@ -35,9 +35,10 @@ tasks:
     archer: true
     max_attempts_per_type: 1       # tries per idle type per cycle; a retry re-reads the panel
   tech_research:
-    enabled: false                 # NOT verified live: leave off until a watched live run succeeds
+    enabled: true                  # first live run still pending: watch it (set false to stop it)
     max_swipes: 4                  # bounded downward swipes on the tech tree when nothing is available on screen (0-4) PER TAB
     tap_help: true                 # tap the teal Help button once after a research starts
+    max_replenish_per_day: 10      # Replenish All taps per day on a short cost, same daily counter as construction (0 = never)
     tabs: [growth, economy, battle]  # trees tried in this order until one research starts (battle = War tree)
   auto_join:
     enabled: true

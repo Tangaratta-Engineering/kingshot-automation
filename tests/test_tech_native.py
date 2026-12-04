@@ -360,3 +360,81 @@ def test_flow_growth_empty_swipe_stuck_then_economy_node_researched(tmp_path):
     assert names[4:] == ["tech_node", "Research", "research_help"], names
     assert result.status == "ok" and ctx.state.research_end == T0 + timedelta(seconds=27)
     assert not {"Finish", "Go", "Speedups", "Cancel"} & set(names)
+
+
+# ------------------------------------------------------------------ short cost -> Get More -> Replenish All
+# No native capture exists of a short-cost research popup or of the Get More dialog opened by a
+# Research tap. The popup is the native "available" capture with one cost line recoloured red;
+# the dialog is the user's NON-native replenish capture (derived/get_more_replenish.png, layout
+# only). The derived dialog skips with a clear message when the file is missing.
+
+GET_MORE_FIX = FIX / "derived" / "get_more_replenish.png"
+
+
+def short_popup():
+    """The native available popup with its first cost line (12.1M/5,600) recoloured red."""
+    im = img("tech_popup_available_native").copy()
+    x, y, w, h = 129, 733, 143, 31
+    patch = im[y:y + h, x:x + w]
+    bright = patch.max(axis=2) > 170
+    patch[bright] = (0, 0, 230)  # BGR red
+    return im
+
+
+def get_more():
+    if not GET_MORE_FIX.exists():
+        pytest.skip("missing tests/fixtures/derived/get_more_replenish.png (derived from the user's "
+                    "non-native 'replenish resources.png' by tools/make_derived_fixtures.py; no native "
+                    "Get More capture after a research tap exists)")
+    return cv2.imread(str(GET_MORE_FIX))
+
+
+def test_synthetic_short_popup_reads_as_short_with_the_research_button():
+    p = S.parse_tech_popup(Frame(short_popup(), 1, NOW))
+    assert p.shortfall and p.research_button is not None and p.research_button.name == "Research"
+    assert len(p.costs) == 5
+
+
+def test_get_more_derived_identifies_and_exposes_replenish_all():
+    f = Frame(get_more(), 1, NOW)
+    assert S.identify(f) is Screen.GET_MORE
+    info = S.parse_get_more(f)
+    assert info.replenish_all is not None and info.replenish_all.name == "Replenish All"
+
+
+def test_flow_short_cost_replenish_all_then_research_and_help_with_real_parsers(tmp_path):
+    frames = [cv2.imread(str(HOME)), n("tech_panel_idle_native"), cv2.imread(str(MENU)),
+              n("tech_tree_economy_in_progress_native"),  # tree opens on Economy
+              short_popup(),  # first node: short cost
+              get_more(),  # Research tap -> Get More
+              n("tech_popup_available_native"),  # Replenish All -> popup, cost now met
+              n("tech_tree_economy_in_progress_native"),  # Research -> bar with Help
+              cv2.imread(str(HOME))]
+    task, ctx, dev, names = make_ctx(tmp_path, frames, cfg={"tabs": ["economy"]})
+    result = task.run(ctx)
+    assert names == ["panel_open_tab", "queue_arrow", "menu_research_hex", "tech_node", "Research",
+                     "Replenish All", "Research", "research_help"], names
+    assert not {"Use", "Finish", "Go", "Speedups", "Cancel"} & set(names)
+    assert ctx.state.counter("replenish", T0.date()) == 1
+    assert result.status == "ok" and ctx.state.research_end == T0 + timedelta(seconds=27)
+
+
+def test_flow_short_cost_still_short_closes_the_popup_and_never_replenishes_twice_per_node(tmp_path):
+    frames = [cv2.imread(str(HOME)), n("tech_panel_idle_native"), cv2.imread(str(MENU)),
+              n("tech_tree_economy_in_progress_native"), short_popup(), get_more(), short_popup(),
+              n("tech_tree_economy_in_progress_native"), short_popup(), get_more(), short_popup(),
+              n("tech_tree_economy_in_progress_native"), cv2.imread(str(HOME))]
+    task, ctx, dev, names = make_ctx(tmp_path, frames, cfg={"tabs": ["economy"], "max_swipes": 0})
+    task.run(ctx)
+    assert names.count("Replenish All") == 2 and names.count("Research") == 2  # one per node
+    assert "research_help" not in names and not {"Use", "Finish", "Go"} & set(names)
+
+
+def test_flow_short_cost_with_replenish_disabled_never_taps_research(tmp_path):
+    frames = ([cv2.imread(str(HOME)), n("tech_panel_idle_native"), cv2.imread(str(MENU)),
+               n("tech_tree_economy_in_progress_native")]
+              + [short_popup(), n("tech_tree_economy_in_progress_native")] * 4 + [cv2.imread(str(HOME))])
+    task, ctx, dev, names = make_ctx(tmp_path, frames, cfg={"tabs": ["economy"], "max_swipes": 0,
+                                                            "max_replenish_per_day": 0})
+    task.run(ctx)
+    assert "Research" not in names and "Replenish All" not in names

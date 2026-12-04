@@ -170,9 +170,12 @@ class TroopTrainingConfig:
 
 @dataclass
 class TechResearchConfig:
-    enabled: bool = False  # NOT verified live yet: stays off until a watched live run succeeds
+    enabled: bool = True  # first live run still pending (see README); set false in config.yml to turn it off
     max_swipes: int = 4  # bounded downward drags PER TAB when no node is available on screen
     tap_help: bool = True  # tap the teal Help button once after a research starts
+    # Replenish All taps per local day on a short research cost; counted in the SAME per-day
+    # 'replenish' counter as construction's, but capped by this value (0 = never replenish)
+    max_replenish_per_day: int = 10
     # trees to try, in order, until one research starts ("battle" is the third tab, the War tree)
     tabs: tuple = ("growth", "economy", "battle")
 
@@ -180,6 +183,8 @@ class TechResearchConfig:
         # 3 tabs x 4 swipes = the gate's hard cap of 12 swipes per cycle
         if not 0 <= self.max_swipes <= 4:
             raise ConfigError("tasks.tech_research.max_swipes must be between 0 and 4")
+        if self.max_replenish_per_day < 0:
+            raise ConfigError("tasks.tech_research.max_replenish_per_day must be >= 0")
         bad = [t for t in self.tabs if t not in ("growth", "economy", "battle")]
         if bad or len(set(self.tabs)) != len(self.tabs):
             raise ConfigError("tasks.tech_research.tabs: use growth / economy / battle, each once "

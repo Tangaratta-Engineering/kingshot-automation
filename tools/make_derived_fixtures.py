@@ -26,6 +26,7 @@ MAPPING = {
     "training_2_barracks_menu_train.webp": "building_menu_train.png",
     "training_3_train_screen.webp": "training_screen_hand.png",
     "training_4_training_started.webp": "training_in_progress.png",
+    "replenish resources.png": "get_more_replenish.png",
 }
 
 
