@@ -415,7 +415,7 @@ def test_flow_short_cost_replenish_all_then_research_and_help_with_real_parsers(
     assert names == ["panel_open_tab", "queue_arrow", "menu_research_hex", "tech_node", "Research",
                      "Replenish All", "Research", "research_help"], names
     assert not {"Use", "Finish", "Go", "Speedups", "Cancel"} & set(names)
-    assert ctx.state.counter("replenish", T0.date()) == 1
+    assert ctx.state.counter("research_replenish", T0.date()) == 1
     assert result.status == "ok" and ctx.state.research_end == T0 + timedelta(seconds=27)
 
 
@@ -426,7 +426,7 @@ def test_flow_short_cost_still_short_closes_the_popup_and_never_replenishes_twic
               n("tech_tree_economy_in_progress_native"), cv2.imread(str(HOME))]
     task, ctx, dev, names = make_ctx(tmp_path, frames, cfg={"tabs": ["economy"], "max_swipes": 0})
     task.run(ctx)
-    assert names.count("Replenish All") == 2 and names.count("Research") == 2  # one per node
+    assert names.count("Replenish All") == 1 and names.count("Research") == 1  # failed once: no more
     assert "research_help" not in names and not {"Use", "Finish", "Go"} & set(names)
 
 

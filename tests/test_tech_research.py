@@ -496,7 +496,7 @@ def test_next_due_rules(tmp_path):
 def test_config_default_is_on_and_defaults(tmp_path):
     c = config_from_dict({})
     t = c.tasks.tech_research
-    assert (t.enabled, t.max_swipes, t.tap_help, t.max_replenish_per_day) == (True, 4, True, 10)
+    assert (t.enabled, t.max_swipes, t.tap_help, t.max_replenish_per_day) == (True, 4, True, 3)
     assert t.tabs == ("growth", "economy", "battle")
 
 
@@ -504,7 +504,7 @@ def test_shipped_config_has_tech_research_on_like_the_defaults():
     from pathlib import Path
     c = load_config(Path(__file__).resolve().parent.parent / "config.yml")
     t = c.tasks.tech_research
-    assert t.enabled is True and t.max_swipes == 4 and t.max_replenish_per_day == 10
+    assert t.enabled is True and t.max_swipes == 4 and t.max_replenish_per_day == 3
 
 
 def test_config_override_and_validation():
@@ -701,7 +701,7 @@ def test_short_cost_replenish_all_then_research_again_and_help(tmp_path, monkeyp
     assert names == HEAD + ["Research", "Replenish All", "Research", "research_help"]
     assert inside(dev.taps[5], BOX_REPLENISH) and inside(dev.taps[4], BOX_RESEARCH)
     assert result.status == "ok" and ctx.state.research_end == T0 + BAR_LEFT
-    assert ctx.state.counter("replenish", T0.date()) == 1
+    assert ctx.state.counter("research_replenish", T0.date()) == 1
 
 
 def test_short_cost_dialog_stays_open_after_replenish_is_closed_with_its_x_then_research(tmp_path, monkeypatch):
@@ -726,30 +726,31 @@ def test_short_cost_still_short_after_replenish_closes_the_popup_and_tries_the_n
 
 def test_at_most_one_replenish_all_per_node_attempt_even_if_still_short(tmp_path, monkeypatch):
     install(monkeypatch)
-    # both nodes short and stay short: one Replenish All each (two nodes), none repeated per node
-    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, 71, 60, 71, 40, HOME],
+    # both nodes short: the first Replenish All does not help, the second node is only skipped
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, 71, 40, HOME],
                                  cfg={"max_swipes": 0})
     result = task.run(ctx)
-    assert names.count("Research") == 2 and names.count("Replenish All") == 2
-    assert ctx.state.counter("replenish", T0.date()) == 2
+    assert names.count("Research") == 1 and names.count("Replenish All") == 1
+    assert ctx.state.counter("research_replenish", T0.date()) == 1
     assert result.status == "skipped" and ctx.state.research_idle is True
 
 
 def test_daily_cap_reached_skips_the_node_without_tapping_research_or_get_more(tmp_path, monkeypatch):
     install(monkeypatch)
     st = State()
-    st.bump("replenish", T0.date(), 3)  # shared counter, e.g. construction used 3 already
+    st.bump("research_replenish", T0.date(), 3)  # research already used its 3 today
     task, ctx, dev, names = make(tmp_path, OPEN + [71, 40, 70, 46, HOME], state=st,
                                  cfg={"max_replenish_per_day": 3})
     task.run(ctx)
     assert "Replenish All" not in names and names.count("Research") == 1  # only the met node
-    assert st.counter("replenish", T0.date()) == 3
+    assert st.counter("research_replenish", T0.date()) == 3
 
 
-def test_the_cap_counts_construction_replenishes_of_today_only(tmp_path, monkeypatch):
+def test_the_cap_counts_todays_research_replenishes_only(tmp_path, monkeypatch):
     install(monkeypatch)
     st = State()
-    st.bump("replenish", (T0 - timedelta(days=1)).date(), 50)
+    st.bump("research_replenish", (T0 - timedelta(days=1)).date(), 50)
+    st.bump("research_replenish_failed", (T0 - timedelta(days=1)).date(), 1)
     task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME], state=st)
     task.run(ctx)
     assert names.count("Replenish All") == 1
@@ -768,7 +769,7 @@ def test_replenish_counter_is_bumped_on_the_tap(tmp_path, monkeypatch):
     install(monkeypatch)
     task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
     task.run(ctx)
-    assert ctx.state.counter("replenish", T0.date()) == 1
+    assert ctx.state.counter("research_replenish", T0.date()) == 1
 
 
 def test_research_tap_on_short_cost_showing_an_unknown_dialog_backs_out_and_taps_nothing_more(tmp_path, monkeypatch):
@@ -792,7 +793,7 @@ def test_get_more_without_a_replenish_button_is_closed_and_the_node_skipped(tmp_
     task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
     task.run(ctx)
     assert "Replenish All" not in names and "dialog_close_x" in names
-    assert ctx.state.counter("replenish", T0.date()) == 0
+    assert ctx.state.counter("research_replenish", T0.date()) == 0
 
 
 def test_unparsed_get_more_dialog_is_closed_with_back_and_nothing_is_tapped(tmp_path, monkeypatch):
@@ -878,3 +879,60 @@ def test_troop_training_and_construction_refuse_the_tech_replenish_entry_points(
     with pytest.raises(NavigationError):
         TroopTrainingTask(ctx.config)._tap(ctx, t, "test")
     assert dev.taps == []
+
+
+# ------------------------------------------------------------------ own budget, stop when it does not help
+
+
+def test_construction_budget_does_not_limit_research_and_research_does_not_touch_it(tmp_path, monkeypatch):
+    install(monkeypatch)
+    st = State()
+    st.bump("replenish", T0.date(), 99)  # construction used a lot
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME], state=st)
+    task.run(ctx)
+    assert names.count("Replenish All") == 1
+    assert st.counter("replenish", T0.date()) == 99  # untouched
+    assert st.counter("research_replenish", T0.date()) == 1
+
+
+def test_research_budget_does_not_touch_constructions_counter(tmp_path, monkeypatch):
+    install(monkeypatch)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 71, 40, HOME], cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert ctx.state.counter("replenish", T0.date()) == 0
+
+
+def test_replenish_that_did_not_help_stops_replenishing_for_the_rest_of_the_run_on_every_tab(tmp_path, monkeypatch):
+    install(monkeypatch)
+    # Growth: Ward short -> Replenish -> still short; Tool short (no replenish, skipped); Economy
+    # node short (no replenish, skipped); Battle node short (skipped). Research never tapped again.
+    task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, 71, 60, 71, 40, 71, 40, 100, 71,
+                                            100, 71, 100, 110, 71, 110, HOME],
+                                 cfg={"max_swipes": 0, "tabs": ["growth", "economy", "battle"]})
+    result = task.run(ctx)
+    assert names.count("Replenish All") == 1 and names.count("Research") == 1, names
+    assert "research_help" not in names and result.status == "skipped"
+    assert ctx.state.counter("research_replenish_failed", T0.date()) == 1
+
+
+def test_failed_flag_blocks_replenish_in_a_later_run_the_same_day_but_not_the_next_day(tmp_path, monkeypatch):
+    install(monkeypatch)
+    st = State()
+    st.bump("research_replenish_failed", T0.date(), 1)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 40, 71, 40, HOME], state=st, cfg={"max_swipes": 0})
+    task.run(ctx)
+    assert "Research" not in names and "Replenish All" not in names
+    st2 = State()
+    st2.bump("research_replenish_failed", (T0 - timedelta(days=1)).date(), 1)
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME], state=st2)
+    task.run(ctx)
+    assert names.count("Replenish All") == 1
+
+
+def test_a_replenish_that_helped_clears_the_failed_flag(tmp_path, monkeypatch):
+    install(monkeypatch)
+    st = State()
+    task, ctx, dev, names = make(tmp_path, OPEN + [71, 60, 70, 46, HOME], state=st)
+    task.run(ctx)
+    assert st.counter("research_replenish_failed", T0.date()) == 0
+    assert st.counter("research_replenish", T0.date()) == 1

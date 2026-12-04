@@ -173,9 +173,9 @@ class TechResearchConfig:
     enabled: bool = True  # first live run still pending (see README); set false in config.yml to turn it off
     max_swipes: int = 4  # bounded downward drags PER TAB when no node is available on screen
     tap_help: bool = True  # tap the teal Help button once after a research starts
-    # Replenish All taps per local day on a short research cost; counted in the SAME per-day
-    # 'replenish' counter as construction's, but capped by this value (0 = never replenish)
-    max_replenish_per_day: int = 10
+    # Replenish All taps per local day on a short research cost, on research's OWN state counter
+    # ('research_replenish'; construction's budget is separate). 0 = never replenish
+    max_replenish_per_day: int = 3
     # trees to try, in order, until one research starts ("battle" is the third tab, the War tree)
     tabs: tuple = ("growth", "economy", "battle")
 

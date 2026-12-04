@@ -45,7 +45,7 @@ The reviewer must:
    - no loosened allowlist, deny rule, gem check or budget (a gem-check exemption or margin change
      counts as a loosening and must be called out);
    - dry-run still the default (it lives in the code: the bot only taps with the `--live` flag, there is
-     no config switch); unverified tasks such as `tech_research` still off in `config.yml`.
+     no config switch); tasks that have never run on the real game stay off in `config.yml` until the user approves switching them on.
 4. Post the verdict as a PR review comment that starts with exactly one of
    `ORCHESTRATOR VERDICT: APPROVED` or `ORCHESTRATOR VERDICT: CHANGES REQUESTED`, followed by the lines
    `Reviewed commit: <full head sha>` and `Safety rules loosened: NONE` (or the list), the tests that were

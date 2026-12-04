@@ -11,8 +11,10 @@ button present goes through the same resource flow as construction: tap Research
 nothing when short), expect the "Get More" dialog, tap "Replenish All" ONCE (never a per-item
 "Use", never anything with a gem price), close the dialog and re-read the popup; if the cost is
 now met tap Research once more, otherwise close the popup and try the next node. At most one
-Replenish All per node, and `tasks.tech_research.max_replenish_per_day` per day (0 = never: a
-short node is simply skipped and Research is not tapped). Otherwise tap the teal Research
+Replenish All per node, `tasks.tech_research.max_replenish_per_day` per day on research's OWN
+counter (`research_replenish` in state, independent of construction's; 0 = never: a short node is
+simply skipped and Research is not tapped), and after ONE Replenish All that did not make the
+cost met, no more Replenish All that day (`research_replenish_failed`, cleared when one helps). Otherwise tap the teal Research
 button; read the countdown on the in-progress bar as the end time and tap its teal Help button
 once (if `tap_help`). When nothing is available on screen the task swipes down, at most
 `max_swipes` times, only on the tree, checking by frame difference that the tree moved, then
@@ -336,7 +338,12 @@ class TechResearchTask:
         if popup is None or not popup.shortfall or not popup.costs or popup.research_button is None:
             return False
         cap = self.config.tasks.tech_research.max_replenish_per_day
-        used = ctx.state.counter("replenish", ctx.now().date())  # the counter construction uses
+        day = ctx.now().date()
+        if ctx.state.counter("research_replenish_failed", day) > 0:
+            ctx.log.info("tech tree: short cost; Replenish All did not help earlier today; "
+                         "skipping the node without replenishing")
+            return False
+        used = ctx.state.counter("research_replenish", day)  # research's own, not construction's
         if cap <= 0 or used >= cap:
             ctx.log.info("tech tree: short cost, Replenish All not allowed (cap %d, used %d); "
                          "skipping the node", cap, used)
@@ -368,7 +375,12 @@ class TechResearchTask:
         ctx.log.info("tech tree: %s have %s need %s", info.resource or "?", info.have, info.need)
         self._tap(ctx, info.replenish_all, f"Replenish All ({info.resource or 'resource'})",
                   allow_replenish=True)
-        ctx.state.bump("replenish", ctx.now().date())
+        day = ctx.now().date()
+        ctx.state.bump("research_replenish", day)
+        # Pessimistic: counts as "did not help" until the cost is seen met (cleared in
+        # _after_get_more), so every failure path (still short, unknown screen, abort) stops
+        # further Replenish All for the rest of the day.
+        ctx.state.bump("research_replenish_failed", day)
         frame, screen = self._resolve(ctx, _AFTER_REPLENISH, {Screen.TECH_NODE_POPUP, Screen.TECH_TREE,
                                                               Screen.UNKNOWN})
         if screen == Screen.GET_MORE:  # the dialog stays open: close it (X, else bounded BACK)
@@ -404,6 +416,9 @@ class TechResearchTask:
             self._close_popup(ctx, again)
             return "skipped"
         ctx.log.info("tech tree: cost now met for %r; tapping Research once more", node.name)
+        day = ctx.now().date()
+        ctx.state.bump("research_replenish_failed", day,
+                       -ctx.state.counter("research_replenish_failed", day))  # it helped
         self._tap(ctx, again.research_button, f"Research after Replenish All, {again.title}")
         return self._after_research(ctx, again)
 
