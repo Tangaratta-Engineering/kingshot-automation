@@ -132,9 +132,14 @@ class ConstructionConfig:
     replenish: bool = True
     max_replenish_per_day: int = 10
     # taps on a furniture "Upgrade" (House-style sheets with no header Upgrade) per local day
-    max_furniture_per_day: int = 24
+    # hard brake: furniture holds + fallback taps per local day (each counts as one action)
+    max_furniture_per_day: int = 100
+    # furniture holds + fallback taps in one construction run
+    max_furniture_holds_per_run: int = 6
 
     def __post_init__(self) -> None:
+        if self.max_furniture_holds_per_run < 0:
+            raise ConfigError("tasks.construction.max_furniture_holds_per_run must be >= 0")
         if self.max_replenish_per_day < 0:
             raise ConfigError("tasks.construction.max_replenish_per_day must be >= 0")
         if self.max_furniture_per_day < 0:

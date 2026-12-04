@@ -79,6 +79,21 @@ def tap(ctx: Context, target: Target | None, reason: str) -> None:
     ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE))
 
 
+def hold(ctx: Context, target: Target | None, seconds: float, reason: str) -> None:
+    """The bounded long press of the furniture Upgrade through the gate (which refuses it for any
+    other target or screen). The press itself blocks for `seconds`."""
+    if target is None:
+        raise NavigationError(f"nothing to hold for: {reason}")
+    if ctx.gate is None:
+        raise NavigationError("no tap gate (observe-only?)")
+    outcome = ctx.gate.hold(target, seconds, reason=reason)
+    if outcome.refused:
+        raise NavigationError(f"hold {target.name!r} refused: {outcome.refused}")
+    if outcome.simulated:
+        raise DryRunStop(f"dry-run: would hold {target.name} ({reason}) next; stopping flow here")
+    ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE))
+
+
 def swipe(ctx: Context, reason: str) -> None:
     """The bounded tech-tree drag through the gate (which refuses it anywhere but TECH_TREE)."""
     if ctx.gate is None:

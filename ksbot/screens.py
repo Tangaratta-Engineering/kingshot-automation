@@ -1599,9 +1599,9 @@ def parse_furniture_upgrade(frame: Frame) -> Target | None:
     if not lvs:
         return None
     cy = lvs[0].center[1]
-    pct = [t for t in tokens if _PERCENT.match(t.compact) and t.box[0] >= R.BUILDING_INFO_BUTTON_X0
-           and abs(t.center[1] - cy) <= 30]
-    if not pct:
+    # The progress bar is recognised by its "NN%" text (any fill 0..100) or, when OCR misses the
+    # text on a green fill, by its shape: a grey/green rounded bar at the header's right end.
+    if _house_percent(tokens, cy) is None and not _header_bar(frame.image, cy):
         return None
     seed = next((t for t in find_text(tokens, r"^upgrade$") if t.center[1] > cy + 60
                  and t.center[0] >= R.BUILDING_INFO_BUTTON_X0), None)
@@ -1614,6 +1614,10 @@ def parse_furniture_upgrade(frame: Frame) -> Target | None:
     if _teal_fraction(frame.image, body) < 0.35:
         return None
     seen = tokens_in_box(tokens, body)
+    if not any(re.match(_COST_TOKEN, t.compact) for t in seen):
+        # the full-frame pass sometimes drops the cost line (seen live on a partly filled bar):
+        # read the button alone
+        seen = seen + ocr_crop(frame.image, body)
     if any(_TRAIN_DENY.search(t.text) or _FORBIDDEN_IN_BODY.search(t.text) for t in seen):
         return None
     if gem_blue_pixels(frame.image, body, margin=0) >= GEM_MIN_PIXELS:
@@ -1627,6 +1631,39 @@ def parse_furniture_upgrade(frame: Frame) -> Target | None:
         return None
     return Target("nav", "furniture_upgrade", tuple(int(v) for v in body), frame.id, ("Upgrade",),
                   float(seed.score))
+
+
+def _house_percent(tokens: list[OcrToken], cy: int) -> int | None:
+    for t in tokens:
+        if (_PERCENT.match(t.compact) and t.box[0] >= R.BUILDING_INFO_BUTTON_X0
+                and abs(t.center[1] - cy) <= 30):
+            value = int(t.compact[:-1])
+            if value <= 100:
+                return value
+    return None
+
+
+def _header_bar(image: np.ndarray, cy: int) -> bool:
+    """True if the header row's right end holds the house progress bar: its pixels are almost all
+    the bar's grey (empty part) or green (filled part), whatever the fill. A teal Upgrade button
+    or the plain sheet background never matches."""
+    y0 = max(0, cy - 10)
+    region = image[y0:cy + 10, 526:696]
+    if region.size == 0:
+        return False
+    grey = (np.abs(region.astype(int) - np.array([77, 91, 100])).max(axis=2) <= 18)
+    hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
+    green = (hsv[..., 0] >= 60) & (hsv[..., 0] <= 79) & (hsv[..., 1] > 120) & (hsv[..., 2] > 120)
+    return float((grey | green).mean()) >= 0.6
+
+
+def house_progress(frame: Frame) -> int | None:
+    """The house sheet's progress percentage (0..100) read from the header bar, or None."""
+    tokens = ocr(frame.image)
+    lvs = find_text(tokens, r"lv\.?\d*$", R.BUILDING_INFO_TITLE)
+    if not lvs:
+        return None
+    return _house_percent(tokens, lvs[0].center[1])
 
 
 def furniture_upgrade_seconds(frame: Frame) -> int | None:
