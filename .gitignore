@@ -43,3 +43,6 @@ desktop.ini
 .idea/
 
 NO_RECONNECT
+
+# file-sync conflict copies
+*[conflicted]*
