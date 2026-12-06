@@ -242,16 +242,28 @@ def test_no_nodes_on_other_screens():
         assert S.find_tech_nodes(derived(name)) == []
 
 
-def test_node_tap_passes_the_real_gate_unless_a_gem_like_icon_is_near(tmp_path):
+def test_node_tap_passes_the_real_gate_even_where_the_icon_looks_like_a_gem(tmp_path):
     img = derived_img("tech_tree")
     dev, gate = real_gate(tmp_path, img)
     f = dev.screenshot()
     results = {n.name.split()[0]: gate.tap(n.target, reason="test").refused
                for n in S.find_tech_nodes(f) if n.target is not None}
-    assert results["Ward"] is None and results["Tool"] is None
-    # Camp Expansion's blue-armoured knight looks like a gem to the guard: refused, which the
-    # task treats as "try the next node" (safe by construction).
-    assert results["Camp"] is not None and "gem" in results["Camp"]
+    # Camp Expansion's blue-armoured knight looks like a gem to the detector. tech_node is exempt
+    # from that check (nodes carry no price), so every available node is accepted.
+    assert results and all(refused is None for refused in results.values()), results
+
+
+def test_tech_node_is_exempt_only_from_the_gem_check(tmp_path):
+    from ksbot.device import GEM_EXEMPT_NAV_TARGETS
+    assert "tech_node" in GEM_EXEMPT_NAV_TARGETS
+    # the other gate checks still apply: a STOP file refuses the node tap
+    img = derived_img("tech_tree")
+    dev, gate = real_gate(tmp_path, img)
+    f = dev.screenshot()
+    target = next(n.target for n in S.find_tech_nodes(f) if n.target is not None)
+    gate.stop_file.write_text("stop")
+    out = gate.tap(target, reason="test")
+    assert out.refused and "STOP" in out.refused
 
 
 # ------------------------------------------------------------------ node popup
