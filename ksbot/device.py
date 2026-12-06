@@ -297,6 +297,50 @@ class TapGate:
         self.budget.spend_swipe()
         return TapOutcome(self.live, not self.live, None, None)
 
+    def pan(self, dx: int, dy: int, *, reason: str) -> TapOutcome:
+        """Drag the town view so it moves by about (dx, dy) pixels. The only drag on the city:
+        offered ONLY while the frame is the plain city (Screen.HOME), at most CITY_PAN_MAX px per
+        axis, from a fixed safe area (regions.CITY_PAN_*), counted in the tap budget plus the
+        per-cycle swipe cap, STOP honoured. Dry-run logs and sends nothing."""
+        refusal = self._check_pan(dx, dy)
+        if refusal:
+            return self._refuse("pan", refusal, None, reason)
+        cx, cy = R.CITY_PAN_CENTRE
+        j = R.CITY_PAN_JITTER
+        # the finger moves opposite to the view
+        x1, y1 = cx + dx // 2 + self.rng.randint(-j, j), cy + dy // 2 + self.rng.randint(-j, j)
+        x2, y2 = cx - dx // 2 + self.rng.randint(-j, j), cy - dy // 2 + self.rng.randint(-j, j)
+        if self.live:
+            self.log.info("PAN (%d,%d) -> (%d,%d) view moves (%d,%d) (%s)", x1, y1, x2, y2, dx, dy, reason)
+            self.device._send_swipe(x1, y1, x2, y2, R.CITY_PAN_MS)
+        else:
+            self.log.info("DRY-RUN would pan view (%d,%d) (%s)", dx, dy, reason)
+        self.budget.spend_swipe()
+        return TapOutcome(self.live, not self.live, None, None)
+
+    def _check_pan(self, dx, dy) -> str | None:
+        if stop_requested(self.stop_file):
+            return "STOP file present"
+        for v in (dx, dy):
+            if isinstance(v, bool) or not isinstance(v, int):
+                return f"pan distances must be whole numbers, got {dx!r}, {dy!r}"
+        if dx == 0 and dy == 0:
+            return "nothing to pan"
+        if abs(dx) > R.CITY_PAN_MAX or abs(dy) > R.CITY_PAN_MAX:
+            return f"pan too long ({dx}, {dy}); the limit is {R.CITY_PAN_MAX} px per axis"
+        frame = self.device.last_frame
+        if frame is None:
+            return "no frame"
+        from . import screens  # lazy: screens does not depend on the device layer
+
+        try:
+            screen = screens.identify(frame)
+        except Exception as exc:  # fail closed
+            return f"could not identify the screen: {exc!r}"
+        if screen is not screens.Screen.HOME:
+            return f"pan only allowed on the plain city (screen is {screen.name})"
+        return self.budget.can_swipe()
+
     def _check_swipe(self) -> str | None:
         if stop_requested(self.stop_file):
             return "STOP file present"

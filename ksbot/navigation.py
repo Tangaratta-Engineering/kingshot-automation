@@ -106,6 +106,63 @@ def swipe(ctx: Context, reason: str) -> None:
     ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE))
 
 
+def pan(ctx: Context, dx: int, dy: int, reason: str) -> None:
+    """One bounded city drag through the gate (refused anywhere but the plain city)."""
+    if ctx.gate is None:
+        raise NavigationError("no tap gate (observe-only?)")
+    outcome = ctx.gate.pan(dx, dy, reason=reason)
+    if outcome.refused:
+        raise NavigationError(f"pan refused: {outcome.refused}")
+    if outcome.simulated:
+        raise DryRunStop(f"dry-run: would pan ({dx}, {dy}) ({reason}) next; stopping flow here")
+    ctx.sleep(ctx.rng.uniform(*HUMAN_PAUSE) + 0.6)  # let the drag settle before looking again
+
+
+def pan_to(ctx: Context, panorama, building, *, tolerance: int = 45, max_steps: int = 8):
+    """Move the town view until `building` is near the screen centre. Each step locates the
+    camera on the panorama, drags toward the target, and learns, per axis, how far the view
+    really moved per commanded pixel. An axis that stops moving despite a long drag has hit the
+    edge of the town: that is accepted only if the building is then visible on screen. Returns
+    the final Location. Raises NavigationError if the camera cannot be located (lost), the view
+    stops with the building still hidden, or it does not converge within max_steps."""
+    from ksbot import citymap
+    from ksbot import regions as R
+
+    gain = [1.0, 1.0]  # actual movement per commanded pixel, learned as we go
+    stalled = [False, False]
+    prev, last_cmd = None, None
+    for step in range(max_steps + 1):
+        frame = ctx.device.screenshot()
+        loc = panorama.locate(frame.image)
+        if loc is None:
+            raise NavigationError("lost: cannot place the camera on the city map")
+        if prev is not None and last_cmd is not None:
+            moved = (loc.x - prev.x, loc.y - prev.y)
+            for i in (0, 1):
+                if abs(last_cmd[i]) >= 100:  # learn only from a long enough drag
+                    if abs(moved[i]) < 6:
+                        stalled[i] = True
+                    else:
+                        stalled[i] = False
+                        gain[i] = max(0.3, min(1.5, 0.5 * gain[i] + 0.5 * (moved[i] / last_cmd[i])))
+        need = citymap.pan_needed(loc, building)
+        open_axes = [i for i in (0, 1) if abs(need[i]) > tolerance and not stalled[i]]
+        if not open_axes:
+            if any(stalled) and any(abs(need[i]) > tolerance for i in (0, 1)):
+                bx, by = int(building.x - loc.x), int(building.y - loc.y)
+                if not (0 <= by < citymap.FRAME_H and 0 <= bx < citymap.FRAME_W
+                        and citymap.valid_mask()[by, bx] > 0):
+                    raise NavigationError(f"city view stopped before {building.name} came on screen")
+            return loc
+        if step == max_steps:
+            break
+        cmd = tuple(int(max(-R.CITY_PAN_MAX, min(R.CITY_PAN_MAX, round(need[i] / gain[i]))))
+                    if i in open_axes else 0 for i in (0, 1))
+        prev, last_cmd = loc, cmd
+        pan(ctx, cmd[0], cmd[1], f"toward {building.name}")
+    raise NavigationError(f"city view did not reach {building.name} in {max_steps} drags")
+
+
 def back(ctx: Context, reason: str) -> None:
     if ctx.gate is None:
         raise NavigationError("no tap gate (observe-only?)")
