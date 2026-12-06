@@ -15,6 +15,7 @@ backpack items.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 from ksbot import navigation, screens
@@ -40,6 +41,8 @@ AFTER_REPLENISH = {Screen.GET_MORE, Screen.UPGRADE, Screen.UNKNOWN}
 GRACE_SECONDS = 3.0
 ALLOWED_BUTTONS = frozenset({"Upgrade", "Replenish All"})
 # targets that belong to other tasks (Research / tech tree, troop collection, reconnect)
+CAMP_TROOP = {"barracks": "infantry", "stable": "cavalry", "archeryrange": "archer",
+              "range": "archer"}
 FURNITURE_HOLD_SECONDS = 5.0  # one long press on the furniture Upgrade (the gate caps it at 8 s)
 FURNITURE_RECHECK_SECONDS = 30  # re-check this soon after a run that made house progress
 FURNITURE_MAX_STALLS = 2  # stop after this many consecutive actions that did not raise the %
@@ -70,6 +73,9 @@ class ConstructionTask:
         candidates = list(state.queue_end.values())
         if state.furniture_recheck is not None:
             candidates.append(state.furniture_recheck)  # soon after a furniture Upgrade, once
+        for troop in state.camps_held(now):  # a wanted camp frees up when its training ends
+            if troop in state.training_end:
+                candidates.append(state.training_end[troop])
         if state.queue_idle:
             # idle but unfillable: retry on the slow fallback, never hammer it
             if last_run is None:
@@ -112,6 +118,8 @@ class ConstructionTask:
         # when some other queue's build ends).
         progress.idle = [str(r.index) for r in rows if r.state == "idle"]
         ctx.state.queue_idle = list(progress.idle)
+        if progress.idle:
+            ctx.state.camp_wanted.clear()  # re-set below only if a camp is still what is wanted
         attempted: set[int] = set()
         while True:
             row = next((r for r in rows if r.state == "idle" and r.index not in attempted), None)
@@ -333,6 +341,7 @@ class ConstructionTask:
         Android BACK, never a tap)."""
         hexagon = screens.parse_upgrade_hex(frame)
         if hexagon is None:
+            self._note_camp_wanted(ctx, index, frame)
             self._abort_slot(ctx, index, "building menu without a usable Upgrade hex", frame)
             return frame, None
         ctx.log.info("slot %d: building menu, tapping its Upgrade hex", index)
@@ -343,6 +352,20 @@ class ConstructionTask:
             return frame, screen
         self._abort_slot(ctx, index, f"menu Upgrade hex tapped but screen is {screen.name}", frame)
         return frame, None
+
+    def _note_camp_wanted(self, ctx: Context, index: int, frame: Frame) -> None:
+        """A troop camp menu with no Upgrade hex means the camp is busy training. Construction
+        outranks troops, so remember the camp: troop training leaves that type alone (it only
+        collects finished troops) until the camp is free and this task has upgraded it."""
+        menu = screens.parse_building_menu(frame)
+        troop = CAMP_TROOP.get(re.sub(r"\s+", "", getattr(menu, "title", "") or "").lower())
+        if troop is None:
+            ctx.log.info("slot %d: menu without Upgrade is not a recognised troop camp "
+                         "(title %r)", index, getattr(menu, "title", None))
+            return
+        ctx.state.camp_wanted[troop] = ctx.now()
+        ctx.log.info("slot %d: the %s camp is busy training and is next to upgrade; troop "
+                     "training will hold %s until it is upgraded", index, troop, troop)
 
     def _open_upgrade_from_sheet(self, ctx: Context, index: int, frame: Frame
                                  ) -> tuple[Frame, Screen | None]:
