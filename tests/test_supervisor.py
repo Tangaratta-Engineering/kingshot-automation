@@ -18,7 +18,7 @@ def test_planned_stop_says_so_and_how_to_resume():
 
 def test_unplanned_exit_gives_code_last_line_and_restart_steps():
     msg = sup.describe_exit(1, False, "Traceback in runner", "alliance auto-join expires 22:31")
-    assert msg.startswith("Unexpected stop") and "exit code 1" in msg
+    assert msg.startswith("Unexpected stop") and "exited with code 1" in msg
     assert "Traceback in runner" in msg and "delete the file STOP" in msg
 
 
