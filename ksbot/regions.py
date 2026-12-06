@@ -97,3 +97,11 @@ TECH_SWIPE_FROM = (250, 1000)
 TECH_SWIPE_TO = (250, 450)
 TECH_SWIPE_JITTER = 18  # +-px applied to each coordinate (still inside the tree card)
 TECH_SWIPE_MS = 450
+# The one city drag (TapGate.pan): a slow finger drag centred here, kept inside the town part of
+# the screen (clear of the HUD, the bottom bar and the right-hand icon column). The view moves by
+# about the drag length; the caller re-locates the camera after every pan, so it need not be exact.
+CITY_PAN_CENTRE = (320, 620)
+CITY_PAN_MAX = 380  # px per axis, per drag
+CITY_PAN_JITTER = 8
+CITY_PAN_MS = 700
+
