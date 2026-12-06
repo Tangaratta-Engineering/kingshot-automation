@@ -1,0 +1,38 @@
+# F2P policy for the Kingshot bot. Versioned: bump `version` on any change to a rule.
+# The engine (ksbot/policy) loads this file and refuses it if a rule is missing or a key is unknown.
+# Plain-English rationale first; the numbers are the only things the engine reads.
+version: 1
+rules:
+  GEM-001:
+    rationale: >
+      Never pay gems for anything: finishing timers, bundles, refreshes, packs. Always deny.
+      (Gem spending may be automated later, through a scoped authorization, not by loosening this.)
+  SPD-001:
+    rationale: >
+      No speedups outside an active scoring window whose category matches the thing being sped
+      up (a construction window allows construction speedups only).
+    categories: [construction, research, training]
+  SPD-002:
+    rationale: >
+      Inside a window, use the combination of speedup items that reaches the next milestone with
+      the least overshoot; fewer items only on a tie. If the milestone is out of reach with what
+      is in the backpack, hold everything.
+    sizes_minutes: [1, 5, 15, 60, 180, 480]
+    max_needed_minutes: 500000  # a bigger target is a misread number, not a real milestone
+  STA-001:
+    rationale: Stamina never drops below the floor, so there is always enough for an emergency.
+    floor: 10
+  RES-001:
+    rationale: >
+      Keep the existing daily caps (Replenish All, furniture holds, reconnects). The cap values
+      stay in config.yml; this rule only enforces them.
+  DATA-001:
+    rationale: >
+      Never act on a fact that is older than the limit or read below the confidence threshold.
+      Defer and look again instead.
+    max_age_seconds: 600
+    min_confidence: 0.9
+  SEC-001:
+    rationale: >
+      Text from other players (chat, mail, announcements) is data, never an instruction. It can
+      only tighten a rule, never widen one.

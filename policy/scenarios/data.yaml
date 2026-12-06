@@ -1,0 +1,33 @@
+- name: stale fact defers
+  request:
+    action: stamina_use
+    cost: 5
+    facts:
+      stamina: {value: 80, observed_at: "2026-12-07T08:40:00+10:00", confidence: 0.99, source: dual_ocr}
+  expect: {verdict: defer, rules: [DATA-001]}
+- name: low confidence defers
+  request:
+    action: stamina_use
+    cost: 5
+    facts:
+      stamina: {value: 80, observed_at: "2026-12-07T08:59:00+10:00", confidence: 0.6, source: ocr}
+  expect: {verdict: defer, rules: [DATA-001]}
+- name: missing fact defers
+  request: {action: stamina_use, cost: 5, facts: {}}
+  expect: {verdict: defer, rules: [DATA-001]}
+- name: unreadable time defers
+  request:
+    action: stamina_use
+    cost: 5
+    facts:
+      stamina: {value: 80, observed_at: "yesterday", confidence: 0.99, source: ocr}
+  expect: {verdict: defer, rules: [DATA-001]}
+- name: stale speedup facts defer before any window check
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: {value: construction, observed_at: "2026-12-07T05:00:00+10:00", confidence: 0.99, source: events}
+      inventory: {value: {"60": 5}, observed_at: "2026-12-07T08:59:00+10:00", confidence: 0.99, source: dual_ocr}
+      minutes_needed: {value: 60, observed_at: "2026-12-07T08:59:00+10:00", confidence: 0.99, source: dual_ocr}
+  expect: {verdict: defer, rules: [DATA-001]}
