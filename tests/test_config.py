@@ -11,7 +11,7 @@ def test_defaults():
     c = config_from_dict({}, root=Path("X"))
     assert c.adb.serial == "127.0.0.1:5575"
     assert c.game.package == "com.run.tower.defense"
-    assert (c.safety.max_taps_per_cycle, c.safety.max_taps_per_hour) == (30, 120)
+    assert (c.safety.max_taps_per_cycle, c.safety.max_taps_per_hour) == (50, 200)
     assert c.scheduling.wake_jitter_seconds == (20, 90)
     assert c.scheduling.fallback_recheck_minutes == 30
     assert c.tasks.auto_join.expected_full_hours == 8
