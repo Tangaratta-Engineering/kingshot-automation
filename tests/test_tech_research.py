@@ -293,8 +293,11 @@ def test_closing_the_popup_uses_back_when_there_is_no_x(tmp_path, monkeypatch):
 def test_refused_node_tap_is_skipped_not_fatal(tmp_path, monkeypatch):
     install(monkeypatch)
     task, ctx, dev, names = make(tmp_path, [HOME, PANEL_IDLE, MENU, 40, 70, 46, HOME])
-    # gem guard on the first available node only
-    ctx.gate.gem_check = lambda img, box: box == NODE_BOXES[2]
+    # the gate refuses the first available node only (tech_node is exempt from the gem check, so
+    # simulate another gate refusal such as an exhausted budget)
+    original_check = ctx.gate._check
+    ctx.gate._check = lambda target: ("simulated gate refusal" if target.name == "tech_node"
+                                      and target.box == NODE_BOXES[2] else original_check(target))
     task.run(ctx)
     node_taps = [p for p, n in zip(dev.taps, names) if n == "tech_node"]
     assert len(node_taps) == 1 and inside(node_taps[0], NODE_BOXES[3])

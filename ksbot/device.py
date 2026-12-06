@@ -173,9 +173,15 @@ TIGHT_GEM_NAV_TARGETS = frozenset({
 })
 
 
-# City-scene targets that are not controls: the gem/price detector only fires on blue roofs there,
-# so it is skipped. The parser guarantees HOME + no text in the box (see parse_building_at_camera).
-GEM_EXEMPT_NAV_TARGETS = frozenset({"building_at_camera"})
+# Targets where the gem/price detector only misfires, so it is skipped (the allowlist, deny rules,
+# STOP file, stale-frame and budget checks still apply):
+# - building_at_camera: a city-scene target; the detector only fires on blue roofs there. The parser
+#   guarantees HOME + no text in the box (see parse_building_at_camera).
+# - tech_node: a tech-tree node icon. Nodes carry no price, and the blue-armoured icons (Reprisal
+#   Tactics, Cavalry Charge, Defensive, Picket Lines) trip the detector, which stopped all research
+#   on the battle tree (logs 12-05/12-06). Tapping a node only opens its popup; the popup's Research
+#   and Finish buttons keep the full gem check.
+GEM_EXEMPT_NAV_TARGETS = frozenset({"building_at_camera", "tech_node"})
 
 
 HOLD_TARGETS = frozenset({"furniture_upgrade"})  # the only target that may ever be held
