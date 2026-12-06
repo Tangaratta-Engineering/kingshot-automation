@@ -70,6 +70,11 @@ TRAIN_TABS_ROW: Box = (0, 1120, 720, 160)  # bottom tabs Barracks / Stable / Ran
 TRAIN_COSTS: Box = (0, 700, 720, 260)  # food / wood / stone / iron "have/need" cells
 TRAIN_QTY_BOX: Box = (440, 900, 190, 90)  # quantity number next to the slider
 TRAIN_BUTTON_ROW: Box = (0, 960, 720, 200)  # Finish (left, orange) / Train or Speedups (right, teal)
+# Infirmary "Heal Injured" screen (native 720x1280 capture, tests/fixtures/infirmary/)
+HEAL_TITLE: Box = (0, 0, 720, 90)
+HEAL_COUNT: Box = (280, 120, 420, 100)  # "Severely Injured  2/17,200"
+HEAL_COSTS: Box = (30, 990, 660, 130)  # food / wood / stone / iron have/need
+HEAL_BUTTON_ROW: Box = (0, 1150, 720, 130)  # Quick Select / Finish (gems) / Heal
 TRAIN_PROGRESS_BAR: Box = (0, 820, 720, 170)  # "Training  01:27:33" bar + "Training 220 ..." line
 
 # --- World map (bottom-right nav shows "Town" instead of "World") ----------------------

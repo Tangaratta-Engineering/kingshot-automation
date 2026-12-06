@@ -52,6 +52,7 @@ class Screen(Enum):
     WORLD_MAP = "world_map"  # world map: bottom-right nav shows "Town" (not "World")
     TECH_TREE = "tech_tree"  # Academy Tech Research, Growth tab selected (with or without the bar)
     TECH_NODE_POPUP = "tech_node_popup"  # a node's popup: Research Cost, Finish, Research
+    HEAL = "heal"  # the Infirmary "Heal Injured" screen
     DISCONNECTED = "disconnected"
     UNKNOWN = "unknown"
 
@@ -357,6 +358,9 @@ def identify(frame: Frame) -> Screen:
     if _has(tokens, r"^alliance$", R.HEADER_BAND) and len(
             find_text(tokens, _ALLIANCE_TILES)) >= 2:
         return Screen.ALLIANCE
+
+    if _has(tokens, r"^healinjured$", R.HEAL_TITLE):
+        return Screen.HEAL
 
     training = _training_state(tokens)
     if training is not None:
@@ -1268,6 +1272,45 @@ def parse_training_in_progress(frame: Frame) -> TrainingProgress | None:
                             find_back_arrow(frame))
 
 
+# ------------------------------------------------------------ Infirmary (Heal Injured)
+#
+# The Infirmary's building menu has a third "Heal" hex. It opens "Heal Injured": the injured
+# count, one slider row per tier, costs, and a bottom row with Quick Select (teal, left), Finish
+# (orange, gems, never tapped) and Heal (teal, right, with the healing time).
+
+@dataclass(frozen=True)
+class HealInfo:
+    injured: int | None  # "Severely Injured  2/17,200": the first number (waiting to heal)
+    costs: list[Requirement]
+    shortfall: bool
+    duration: timedelta | None
+    heal_button: Target | None  # kind "button", name "Heal"; never Finish / Quick Select
+    back_arrow: Target | None
+
+
+_HEAL_FRAGMENT = re.compile(r"^he(a(l)?)?$", re.IGNORECASE)
+
+
+def parse_heal_screen(frame: Frame) -> HealInfo | None:
+    tokens = ocr(frame.image)
+    if not _has(tokens, r"^healinjured$", R.HEAL_TITLE):
+        return None
+    costs, shortfall = _parse_costs(frame, tokens, R.HEAL_COSTS)
+    button = _teal_by_colour(frame, tokens, "Heal", _HEAL_FRAGMENT, R.HEAL_BUTTON_ROW)
+    duration = None
+    if button is not None:
+        for text in button.texts:
+            duration = parse_duration(text)
+            if duration is not None:
+                break
+    injured = None
+    for t in find_text(tokens, r"^[\d,]+/[\d,]+$", R.HEAL_COUNT):
+        injured = parse_amount(t.text.split("/", 1)[0])
+        injured = int(injured) if injured is not None else None
+        break
+    return HealInfo(injured, costs, shortfall, duration, button, find_back_arrow(frame))
+
+
 # ------------------------------------------------------------ Tech Research (Academy tree)
 #
 # Written from the user's non-native screenshots (tests/fixtures/derived/tech_*.png): the
@@ -1518,9 +1561,9 @@ def parse_tech_popup(frame: Frame) -> TechPopup | None:
                      find_dialog_close_x(frame))
 
 
-def parse_research_hex(frame: Frame) -> Target | None:
+def _third_hex(frame: Frame, label: str, name: str) -> Target | None:
     """The 'Research' hex of the Academy's floating Details / Upgrade / Research menu, for the
-    tech_research task only (nav "menu_research_hex"). Same rules as parse_upgrade_hex: the box is
+    tech_research task only (nav name). Same rules as parse_upgrade_hex: the box is
     the hex body above the OCR label "Research" (the hand may hide the hex, never its label),
     the Details + Upgrade labels must be on the same menu, Research must be the right-most of
     them, and the box is refused if it touches another label or hex or leaves the screen."""
@@ -1529,7 +1572,7 @@ def parse_research_hex(frame: Frame) -> Target | None:
     if pair is None:
         return None
     det, up = pair
-    for res in find_text(tokens, r"^research$", R.BUILDING_MENU_AREA):
+    for res in find_text(tokens, rf"^{label}$", R.BUILDING_MENU_AREA):
         if abs(res.center[1] - up.center[1]) > 60 or res.center[0] - up.center[0] < 60:
             continue
         box = _hex_zone(res, MENU_HEX)
@@ -1541,9 +1584,19 @@ def parse_research_hex(frame: Frame) -> Target | None:
                 continue
             if boxes_overlap(box, o.box) or boxes_overlap(box, _hex_zone(o, 90)):
                 return None
-        return Target("nav", "menu_research_hex", tuple(int(v) for v in box), frame.id,
+        return Target("nav", name, tuple(int(v) for v in box), frame.id,
                       (res.text,), float(res.score))
     return None
+
+
+def parse_research_hex(frame: Frame) -> Target | None:
+    """The Academy menu's 'Research' hex, for the tech_research task only (nav "menu_research_hex")."""
+    return _third_hex(frame, "research", "menu_research_hex")
+
+
+def parse_heal_hex(frame: Frame) -> Target | None:
+    """The Infirmary menu's 'Heal' hex, for the infirmary flow only (nav "menu_heal_hex")."""
+    return _third_hex(frame, "heal", "menu_heal_hex")
 
 
 def tree_moved(before: Frame, after: Frame, min_diff: float = 4.0) -> bool:
