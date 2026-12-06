@@ -324,8 +324,8 @@ class TapGate:
         for v in (dx, dy):
             if isinstance(v, bool) or not isinstance(v, int):
                 return f"pan distances must be whole numbers, got {dx!r}, {dy!r}"
-        if dx == 0 and dy == 0:
-            return "nothing to pan"
+        if max(abs(dx), abs(dy)) < R.CITY_PAN_MIN:
+            return f"pan too short ({dx}, {dy}); the minimum is {R.CITY_PAN_MIN} px (it must not read as a tap)"
         if abs(dx) > R.CITY_PAN_MAX or abs(dy) > R.CITY_PAN_MAX:
             return f"pan too long ({dx}, {dy}); the limit is {R.CITY_PAN_MAX} px per axis"
         frame = self.device.last_frame

@@ -71,3 +71,12 @@ def test_sweep_stops_when_the_camera_is_lost(tmp_path, monkeypatch):
     ctx, gate = make(tmp_path, dev, monkeypatch=monkeypatch)
     with pytest.raises(NavigationError, match="lost"):
         citymap_capture.sweep(ctx, Panorama())
+
+
+def test_sweep_refuses_a_frame_that_is_not_the_plain_city(tmp_path, monkeypatch):
+    from ksbot import screens
+    dev = CityDevice((600, 900))
+    ctx, gate = make(tmp_path, dev, monkeypatch=monkeypatch)
+    monkeypatch.setattr(screens, "identify", lambda f: screens.Screen.BUILDING_MENU)
+    with pytest.raises(NavigationError, match="plain city"):
+        citymap_capture.sweep(ctx, Panorama())

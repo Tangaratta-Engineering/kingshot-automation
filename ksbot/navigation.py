@@ -158,6 +158,10 @@ def pan_to(ctx: Context, panorama, building, *, tolerance: int = 45, max_steps: 
             break
         cmd = tuple(int(max(-R.CITY_PAN_MAX, min(R.CITY_PAN_MAX, round(need[i] / gain[i]))))
                     if i in open_axes else 0 for i in (0, 1))
+        if max(abs(c) for c in cmd) < R.CITY_PAN_MIN:  # a drag shorter than this could read as a tap
+            i = max(open_axes, key=lambda a: abs(need[a]))
+            cmd = tuple((R.CITY_PAN_MIN if need[i] > 0 else -R.CITY_PAN_MIN) if a == i else cmd[a]
+                        for a in (0, 1))
         prev, last_cmd = loc, cmd
         pan(ctx, cmd[0], cmd[1], f"toward {building.name}")
     raise NavigationError(f"city view did not reach {building.name} in {max_steps} drags")

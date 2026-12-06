@@ -96,11 +96,18 @@ def locate(canvas: np.ndarray, frame: np.ndarray, canvas_mask: np.ndarray | None
     bins = np.floor(s / BIN).astype(np.int64)
     keys, counts = np.unique(bins, axis=0, return_counts=True)
     votes = {tuple(k): c for k, c in zip(keys, counts)}
-    best, best_score = None, -1
+    scores = {}
     for (bx, by) in votes:  # a bin plus its neighbours, so a true shift on a bin edge is not split
-        score = sum(votes.get((bx + dx, by + dy), 0) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-        if score > best_score:
-            best, best_score = (bx, by), score
+        scores[(bx, by)] = sum(votes.get((bx + dx, by + dy), 0)
+                               for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+    best = max(scores, key=scores.get)
+    best_score = scores[best]
+    # A second, different shift with nearly as many votes means a repeated pattern (walls, roads,
+    # identical buildings): the placement is a guess, so refuse it.
+    rival = max((v for k, v in scores.items() if max(abs(k[0] - best[0]), abs(k[1] - best[1])) > 3),
+                default=0)
+    if rival >= MIN_INLIERS and best_score < 2 * rival:
+        return None
     centre = s[(np.abs(bins - np.array(best)) <= 1).all(axis=1)].mean(axis=0)
     inl = s[np.hypot(*(s - centre).T) <= TOLERANCE]
     if len(inl) < MIN_INLIERS:
@@ -167,8 +174,21 @@ class Panorama:
         return pano
 
     def locate(self, frame: np.ndarray) -> Location | None:
-        """Where the camera is on this panorama (frame top-left in canvas pixels)."""
-        return locate(self.canvas, frame, self.mask)
+        """Where the camera is on this panorama (frame top-left in canvas pixels). None if it
+        cannot be placed, or if less than a fifth of the town part of the frame lands on mapped
+        ground (a match out in the unknown is not a placement)."""
+        loc = locate(self.canvas, frame, self.mask)
+        if loc is None:
+            return None
+        fm = valid_mask(frame.shape[:2])
+        x, y = int(round(loc.x)), int(round(loc.y))
+        h, w = fm.shape
+        ch, cw = self.mask.shape
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, cw), min(y + h, ch)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        known = ((self.mask[y0:y1, x0:x1] > 0) & (fm[y0 - y:y1 - y, x0 - x:x1 - x] > 0)).sum()
+        return loc if known >= 0.2 * (fm > 0).sum() else None
 
 
 # ---------------------------------------------------------------- building list

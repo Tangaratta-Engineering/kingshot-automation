@@ -102,6 +102,7 @@ TECH_SWIPE_MS = 450
 # about the drag length; the caller re-locates the camera after every pan, so it need not be exact.
 CITY_PAN_CENTRE = (320, 620)
 CITY_PAN_MAX = 380  # px per axis, per drag
+CITY_PAN_MIN = 80  # the longer axis must be at least this, so a drag never reads as a tap or long press
 CITY_PAN_JITTER = 8
 CITY_PAN_MS = 700
 

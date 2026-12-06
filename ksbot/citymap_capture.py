@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from ksbot import navigation, regions as R
+from ksbot import navigation, regions as R, screens
 from ksbot.citymap import Panorama
 from ksbot.navigation import NavigationError
 from ksbot.tasks.base import Context
@@ -28,6 +28,9 @@ def sweep(ctx: Context, pano: Panorama, *, step: int = 300, max_frames: int = 20
     def take():
         nonlocal frames, pos
         frame = ctx.device.screenshot()
+        screen = screens.identify(frame)
+        if screen != screens.Screen.HOME:
+            raise NavigationError(f"the sweep needs the plain city; the screen is {screen.name}")
         loc = pano.add(frame.image)
         if loc is None:
             raise NavigationError("lost: a frame did not overlap the panorama; stopping the sweep")

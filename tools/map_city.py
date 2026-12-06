@@ -64,12 +64,13 @@ def main(argv=None) -> int:
             return 0
         except NavigationError as e:
             print(f"sweep stopped: {e}")
-            if pano.canvas is None:
-                return 1
-            n = -1
+            if pano.canvas is not None:  # never overwrite a good panorama with half a town
+                pano.save(Path(args.out) / "partial")
+                print(f"partial panorama kept in {Path(args.out) / 'partial'}; {args.out} is unchanged")
+            return 1
         pano.save(Path(args.out))
         h, w = pano.canvas.shape[:2]
-        print(f"saved {w}x{h} panorama to {args.out}" + (f" from {n} frames" if n > 0 else " (partial)"))
+        print(f"saved {w}x{h} panorama to {args.out} from {n} frames")
         return 0
     finally:
         lk.release()
