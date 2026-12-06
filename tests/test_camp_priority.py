@@ -69,6 +69,9 @@ def test_construction_wakes_when_the_held_camp_finishes():
     assert task.next_due(s, T0) is None
     s.training_end["infantry"] = T0 + timedelta(minutes=40)
     assert task.next_due(s, T0) == T0 + timedelta(minutes=40)
+    s.training_end["infantry"] = T0 - timedelta(minutes=5)  # stale: must not cause a wake storm
+    assert task.next_due(s, T0) is None
+    s.training_end["infantry"] = T0 + timedelta(minutes=40)
     assert task.next_due(s, T0 + timedelta(hours=13)) is None  # entry expired
 
 
@@ -78,8 +81,32 @@ def test_construction_notes_the_camp(tmp_path, monkeypatch, title, troop):
     install(monkeypatch)
     monkeypatch.setattr(screens, "parse_building_menu", lambda f: BuildingMenu(title, None))
     _, ctx, _, _ = make(tmp_path, [HOME])
+    ctx.state.training_end[troop] = T0 + timedelta(minutes=30)
     ConstructionTask(config_from_dict({}))._note_camp_wanted(ctx, 1, ctx.device.screenshot())
     assert ctx.state.camp_wanted == {troop: T0}
+
+
+def test_camp_not_known_to_be_training_is_not_held(tmp_path, monkeypatch):
+    install(monkeypatch)
+    monkeypatch.setattr(screens, "parse_building_menu", lambda f: BuildingMenu("Barracks", None))
+    _, ctx, _, _ = make(tmp_path, [HOME])
+    task = ConstructionTask(config_from_dict({}))
+    task._note_camp_wanted(ctx, 1, ctx.device.screenshot())  # no end time known
+    ctx.state.training_end["infantry"] = T0 - timedelta(minutes=1)  # already past
+    task._note_camp_wanted(ctx, 1, ctx.device.screenshot())
+    assert ctx.state.camp_wanted == {}
+
+
+def test_renoting_keeps_the_first_seen_time(tmp_path, monkeypatch):
+    install(monkeypatch)
+    monkeypatch.setattr(screens, "parse_building_menu", lambda f: BuildingMenu("Barracks", None))
+    _, ctx, _, _ = make(tmp_path, [HOME])
+    task = ConstructionTask(config_from_dict({}))
+    first = T0 - timedelta(hours=5)
+    task._prev_wanted = {"infantry": first}
+    ctx.state.training_end["infantry"] = T0 + timedelta(minutes=30)
+    task._note_camp_wanted(ctx, 1, ctx.device.screenshot())
+    assert ctx.state.camp_wanted == {"infantry": first}
 
 
 def test_construction_ignores_a_menu_that_is_not_a_camp(tmp_path, monkeypatch):

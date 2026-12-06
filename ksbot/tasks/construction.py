@@ -60,6 +60,7 @@ class ConstructionTask:
         self.config = config
         self._dismissed: set = set()
         self._furniture_actions = 0  # furniture holds + fallback taps in this run
+        self._prev_wanted: dict = {}  # camp_wanted as it stood when this run began
 
     # ------------------------------------------------------------ scheduling
     def next_due(self, state: State, now: datetime) -> datetime | None:
@@ -74,8 +75,9 @@ class ConstructionTask:
         if state.furniture_recheck is not None:
             candidates.append(state.furniture_recheck)  # soon after a furniture Upgrade, once
         for troop in state.camps_held(now):  # a wanted camp frees up when its training ends
-            if troop in state.training_end:
-                candidates.append(state.training_end[troop])
+            end = state.training_end.get(troop)
+            if end is not None and end > now:  # a past end time would wake us every cycle
+                candidates.append(end)
         if state.queue_idle:
             # idle but unfillable: retry on the slow fallback, never hammer it
             if last_run is None:
@@ -118,8 +120,10 @@ class ConstructionTask:
         # when some other queue's build ends).
         progress.idle = [str(r.index) for r in rows if r.state == "idle"]
         ctx.state.queue_idle = list(progress.idle)
-        if progress.idle:
-            ctx.state.camp_wanted.clear()  # re-set below only if a camp is still what is wanted
+        # Re-noted below only if a camp is still what blocks a slot. The first-seen time is kept
+        # so the 12 h expiry counts from when the camp was first wanted, not the latest run.
+        self._prev_wanted = dict(ctx.state.camp_wanted)
+        ctx.state.camp_wanted.clear()
         attempted: set[int] = set()
         while True:
             row = next((r for r in rows if r.state == "idle" and r.index not in attempted), None)
@@ -363,7 +367,12 @@ class ConstructionTask:
             ctx.log.info("slot %d: menu without Upgrade is not a recognised troop camp "
                          "(title %r)", index, getattr(menu, "title", None))
             return
-        ctx.state.camp_wanted[troop] = ctx.now()
+        end = ctx.state.training_end.get(troop)
+        if end is None or end <= ctx.now():
+            ctx.log.info("slot %d: %s camp menu has no Upgrade hex but it is not known to be "
+                         "training; not holding troops for it", index, troop)
+            return
+        ctx.state.camp_wanted[troop] = self._prev_wanted.get(troop, ctx.now())
         ctx.log.info("slot %d: the %s camp is busy training and is next to upgrade; troop "
                      "training will hold %s until it is upgraded", index, troop, troop)
 
