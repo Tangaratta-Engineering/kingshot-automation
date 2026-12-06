@@ -33,17 +33,20 @@ log = logging.getLogger("ksbot.troop_training")
 
 TROOP_TYPES = ("infantry", "cavalry", "archer")
 FILLABLE = ("idle", "completed")
-ALLOWED_BUTTONS = frozenset({"Train"})
+ALLOWED_BUTTONS = frozenset({"Train", "Promotion"})
+PROMOTE_NAV = frozenset({"troop_tier", "troop_promote_arrow"})
 # construction-only (Upgrade hex of the same menu, tutorial-hand dismissal) or reconnect-only targets
 FORBIDDEN_NAV = frozenset({"menu_upgrade_hex", "dismiss_hand", "reconnect_button",
                            "menu_research_hex", "tech_node", "research_help", "tech_growth_tab",
-                           "tech_economy_tab", "tech_battle_tab", "furniture_upgrade"})
+                           "tech_economy_tab", "tech_battle_tab", "furniture_upgrade"})  # (troop_tier / troop_promote_arrow are ours)
 GRACE_SECONDS = 3.0
 
 _AFTER_ARROW = ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS", "GET_MORE", "HOME",
                 "HOME_PANEL_OPEN", "UNKNOWN")
 _AFTER_TRAIN = ("TRAINING", "TRAINING_IN_PROGRESS", "BUILDING_MENU", "GET_MORE", "HOME",
                 "HOME_PANEL_OPEN", "UNKNOWN")
+_AFTER_PROMOTE = ("PROMOTION", "TRAINING", "TRAINING_IN_PROGRESS", "HOME", "HOME_PANEL_OPEN",
+                  "UNKNOWN")
 
 
 def _screens(*names: str) -> set:
@@ -266,6 +269,10 @@ class TroopTrainingTask:
 
         tapped = False
         duration: timedelta | None = None
+        if screen in _screens("TRAINING") and self.config.tasks.troop_training.promote:
+            promoted = self._try_promote(ctx, troop, frame)
+            if promoted is not None:
+                return promoted
         if screen in _screens("TRAINING"):
             info = screens.parse_training_screen(frame)
             problem = self._training_problem(troop, info)
@@ -294,6 +301,69 @@ class TroopTrainingTask:
         return self._abort(ctx, troop, f"unexpected screen {getattr(screen, 'name', screen)} "
                            f"({'after Train' if tapped else 'on the way to Train'}); "
                            "not touching anything unrecognised")
+
+    # ------------------------------------------------------------ promotion
+    def _try_promote(self, ctx: Context, troop: str, frame: Frame) -> bool | None:
+        """Promote the lowest promotable tier on this training screen: tap its tier hex, the
+        orange up-arrow, then the dialog's teal Promotion button. Returns True when a promotion
+        started, None when there is nothing to promote (the caller trains as before, and nothing
+        was tapped), False when the flow was aborted after tapping (already back home)."""
+        cfg = self.config.tasks.troop_training
+        tiers = screens.parse_troop_tiers(frame)
+        pick = next((t for t in tiers if t.promotable and (t.count or 0) >= cfg.promote_min_troops),
+                    None)
+        if pick is None:
+            ctx.log.info("%s: no tier to promote; training new troops", troop)
+            return None
+        info = screens.parse_training_screen(frame)
+        if info is not None and info.troop in TROOP_TYPES and info.troop != troop:
+            return self._abort(ctx, troop, f"training screen is for {info.troop}, not {troop}")
+        ctx.log.info("%s: promoting tier %d (%s troops)", troop, pick.tier, pick.count)
+        self._tap(ctx, pick.hex, f"select tier {pick.tier}, {troop}")
+        frame, screen = self._resolve(ctx, ("TRAINING", "TRAINING_IN_PROGRESS", "UNKNOWN"),
+                                      ("TRAINING", "TRAINING_IN_PROGRESS"))
+        if screen not in _screens("TRAINING"):
+            return self._abort(ctx, troop, "tier tap did not leave the training screen as expected")
+        arrow = screens.find_promote_button(frame)
+        if arrow is None:
+            return self._abort(ctx, troop, "no enabled promote button after selecting the tier")
+        self._tap(ctx, arrow, f"promote button, {troop}")
+        frame, screen = self._resolve(ctx, _AFTER_PROMOTE, ("PROMOTION",))
+        if screen not in _screens("PROMOTION"):
+            return self._abort(ctx, troop, f"expected the promotion dialog, saw "
+                               f"{getattr(screen, 'name', screen)}")
+        dialog = screens.parse_promotion_dialog(frame)
+        problem = self._promotion_problem(dialog)
+        if problem:
+            return self._abort(ctx, troop, problem)
+        ctx.log.info("%s: promotion %s troops, takes %s", troop, dialog.quantity, dialog.duration)
+        self._tap(ctx, dialog.promote_button, f"Promotion, {troop}")
+        frame, screen = self._resolve(ctx, _AFTER_TRAIN, ("TRAINING_IN_PROGRESS",))
+        if screen not in _screens("TRAINING_IN_PROGRESS"):
+            return self._abort(ctx, troop, f"unexpected screen {getattr(screen, 'name', screen)} "
+                               "after Promotion; not touching anything unrecognised")
+        prog = screens.parse_training_in_progress(frame)
+        remaining = getattr(prog, "remaining", None) or dialog.duration
+        if remaining is not None:
+            ctx.state.training_end[troop] = ctx.now() + remaining
+        ctx.log.info("%s: promotion started, ends %s", troop,
+                     ctx.state.training_end[troop].strftime("%H:%M:%S") if remaining else "(time not read)")
+        self._close(ctx)
+        return True
+
+    @staticmethod
+    def _promotion_problem(dialog) -> str | None:
+        if dialog is None:
+            return "promotion dialog not parsed"
+        if dialog.shortfall:
+            return "promotion resource shortfall (not buying or replenishing)"
+        if not dialog.costs:
+            return "no promotion costs read (unreadable is unsafe)"
+        if not dialog.quantity:
+            return "promotion quantity is 0 or unread"
+        if dialog.promote_button is None:
+            return "no usable Promotion button"
+        return None
 
     @staticmethod
     def _training_problem(troop: str, info) -> str | None:

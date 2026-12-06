@@ -70,6 +70,16 @@ TRAIN_TABS_ROW: Box = (0, 1120, 720, 160)  # bottom tabs Barracks / Stable / Ran
 TRAIN_COSTS: Box = (0, 700, 720, 260)  # food / wood / stone / iron "have/need" cells
 TRAIN_QTY_BOX: Box = (440, 900, 190, 90)  # quantity number next to the slider
 TRAIN_BUTTON_ROW: Box = (0, 960, 720, 200)  # Finish (left, orange) / Train or Speedups (right, teal)
+# Troop promotion (native 720x1280 captures, tests/fixtures/promotion/)
+TIER_CENTRES_X = (97, 230, 363, 496, 629)  # the five visible tier hexes of the training screen
+TIER_HEX_Y = 700  # hex centre
+TIER_ARROW_BOX_DY = (-78, -22)  # green "can promote" arrow: y offset range above the hex centre
+TIER_COUNT_ROW: Box = (0, 765, 720, 45)  # troop counts under the hexes
+PROMOTE_BUTTON: Box = (610, 515, 80, 80)  # orange up-arrow button right of the model (greyed while promoting)
+PROMO_TITLE: Box = (0, 250, 720, 90)  # "Soldier Promotion" bar of the dialog
+PROMO_COSTS: Box = (0, 570, 720, 130)  # food / wood / stone / iron have/need cells in the dialog
+PROMO_QTY_BOX: Box = (480, 735, 190, 80)  # quantity next to the slider
+PROMO_BUTTON_ROW: Box = (30, 845, 660, 120)  # Finish (left, orange, gems) / Promotion (right, teal)
 TRAIN_PROGRESS_BAR: Box = (0, 820, 720, 170)  # "Training  01:27:33" bar + "Training 220 ..." line
 
 # --- World map (bottom-right nav shows "Town" instead of "World") ----------------------

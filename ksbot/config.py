@@ -162,8 +162,12 @@ class TroopTrainingConfig:
     cavalry: bool = True
     archer: bool = True
     max_attempts_per_type: int = 1
+    promote: bool = False  # promote the lowest promotable tier instead of training new troops
+    promote_min_troops: int = 1  # only promote a tier holding at least this many troops
 
     def __post_init__(self) -> None:
+        if self.promote_min_troops < 1:
+            raise ConfigError("tasks.troop_training.promote_min_troops must be >= 1")
         if self.max_attempts_per_type < 1:
             raise ConfigError("tasks.troop_training.max_attempts_per_type must be >= 1")
 
