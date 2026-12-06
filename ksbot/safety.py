@@ -12,7 +12,7 @@ from .model import Target
 # "Research" is the teal button of the tech-node popup. Only screens.parse_tech_popup produces it
 # and only the tech_research task taps it (troop_training / construction refuse it themselves).
 BUTTON_ALLOWLIST = frozenset({"Upgrade", "Use", "Replenish All", "Enable", "Restart", "Train",
-                              "Research"})
+                              "Research", "Promotion"})
 
 NAV_TARGETS = frozenset({
     "panel_open_tab", "panel_close_tab", "panel_town_tab", "queue_arrow", "nav_alliance",
@@ -23,6 +23,8 @@ NAV_TARGETS = frozenset({
     "tech_economy_tab", "tech_battle_tab",
     # construction only: the teal body Upgrade of a furniture item on a House-style info sheet
     "furniture_upgrade",
+    # troop promotion only: a tier hex of the training screen and its orange up-arrow button
+    "troop_tier", "troop_promote_arrow",
 })
 
 # Matched case-insensitively against every token. Leading \b on short words avoids
@@ -46,6 +48,7 @@ _ALIASES: dict[str, str] = {
     "restart": "Restart",
     "train": "Train",
     "research": "Research",
+    "promotion": "Promotion",
 }
 
 

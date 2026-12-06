@@ -48,7 +48,8 @@ class Screen(Enum):
     BUILDING_INFO = "building_info"
     BUILDING_MENU = "building_menu"  # floating Details / Upgrade / Train hex menu in the city
     TRAINING = "training"  # troop training screen with a Train button
-    TRAINING_IN_PROGRESS = "training_in_progress"  # same screen, "Training" bar + Speedups
+    TRAINING_IN_PROGRESS = "training_in_progress"  # same screen, "Training"/"Promoting" bar + Speedups
+    PROMOTION = "promotion"  # the "Soldier Promotion" dialog over the training screen
     WORLD_MAP = "world_map"  # world map: bottom-right nav shows "Town" (not "World")
     TECH_TREE = "tech_tree"  # Academy Tech Research, Growth tab selected (with or without the bar)
     TECH_NODE_POPUP = "tech_node_popup"  # a node's popup: Research Cost, Finish, Research
@@ -304,7 +305,7 @@ def _training_costs(tokens: list[OcrToken], region: Box = R.TRAIN_COSTS) -> list
 
 def _training_progress(tokens: list[OcrToken]) -> tuple[OcrToken | None, timedelta | None]:
     """The "Training  01:27:33" bar token and its countdown (None if not both visible)."""
-    for bar in find_text(tokens, r"^training$", R.TRAIN_PROGRESS_BAR):
+    for bar in find_text(tokens, r"^(training|promoting)$", R.TRAIN_PROGRESS_BAR):
         for t in sorted(tokens, key=lambda t: t.box[0]):
             if t is not bar and abs(t.center[1] - bar.center[1]) <= 15 and t.box[0] > bar.box[0]:
                 d = parse_duration(t.text)
@@ -357,6 +358,9 @@ def identify(frame: Frame) -> Screen:
     if _has(tokens, r"^alliance$", R.HEADER_BAND) and len(
             find_text(tokens, _ALLIANCE_TILES)) >= 2:
         return Screen.ALLIANCE
+
+    if _has(tokens, r"^soldierpromotion$", R.PROMO_TITLE):
+        return Screen.PROMOTION  # before the training check: the blurred screen behind still reads
 
     training = _training_state(tokens)
     if training is not None:
@@ -1266,6 +1270,98 @@ def parse_training_in_progress(frame: Frame) -> TrainingProgress | None:
     detail = detail_tok.text if detail_tok else ""
     return TrainingProgress(title, _troop_of(title or detail), remaining, detail,
                             find_back_arrow(frame))
+
+
+# ------------------------------------------------------------ Troop promotion
+#
+# On the training screen the row of tier hexes (I, II, ...) shows a green arrow on every tier that
+# can be promoted and the troop count under it. The orange up-arrow button opens the "Soldier
+# Promotion" dialog; its teal "Promotion" button starts it. The orange Finish button (gems) sits
+# right beside it and is never produced as a target.
+
+@dataclass(frozen=True)
+class TroopTier:
+    tier: int  # 1 for I, 2 for II, ...
+    count: int | None  # troops of this tier, None if unread
+    promotable: bool  # green arrow shown
+    hex: Target  # kind "nav", name "troop_tier": selecting it only changes which tier is shown
+
+
+def _green_arrow(image: np.ndarray, box: Box) -> bool:
+    x, y, w, h = box
+    hsv = cv2.cvtColor(image[max(0, y):y + h, max(0, x):x + w], cv2.COLOR_BGR2HSV)
+    if hsv.size == 0:
+        return False
+    m = (hsv[..., 0] >= 45) & (hsv[..., 0] <= 80) & (hsv[..., 1] > 130) & (hsv[..., 2] > 150)
+    return int(m.sum()) >= 70
+
+
+def parse_troop_tiers(frame: Frame) -> list[TroopTier]:
+    """The visible tier hexes of a training screen, lowest first. Empty if this is not one."""
+    tokens = ocr(frame.image)
+    if _training_state(tokens) is None:
+        return []
+    counts = [t for t in find_text(tokens, r"^[\d,.]+[km]?$", R.TIER_COUNT_ROW)]
+    out = []
+    for i, cx in enumerate(R.TIER_CENTRES_X):
+        near = [t for t in counts if abs(t.center[0] - cx) <= 60]
+        count = None
+        if near:
+            count = parse_amount(min(near, key=lambda t: abs(t.center[0] - cx)).text)
+            count = int(count) if count is not None else None
+        arrow = (cx - 50, R.TIER_HEX_Y + R.TIER_ARROW_BOX_DY[0], 60,
+                 R.TIER_ARROW_BOX_DY[1] - R.TIER_ARROW_BOX_DY[0])
+        box = (cx - 45, R.TIER_HEX_Y - 45, 90, 90)
+        out.append(TroopTier(i + 1, count, _green_arrow(frame.image, arrow),
+                             Target("nav", "troop_tier", box, frame.id)))
+    return out
+
+
+def find_promote_button(frame: Frame) -> Target | None:
+    """The enabled (orange) up-arrow button of the training screen; None while it is greyed out
+    (a promotion or training is already running) or not there."""
+    x, y, w, h = R.PROMOTE_BUTTON
+    hsv = cv2.cvtColor(frame.image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    orange = (hsv[..., 0] >= 8) & (hsv[..., 0] <= 25) & (hsv[..., 1] > 150) & (hsv[..., 2] > 170)
+    if float(orange.mean()) < 0.3:
+        return None
+    ys, xs = np.nonzero(orange)
+    box = (int(x + xs.min()), int(y + ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
+    if not (40 <= box[2] <= 90 and 40 <= box[3] <= 90):
+        return None
+    return Target("nav", "troop_promote_arrow", box, frame.id)
+
+
+@dataclass(frozen=True)
+class PromotionInfo:
+    costs: list[Requirement]
+    shortfall: bool
+    quantity: int | None
+    duration: timedelta | None
+    promote_button: Target | None  # kind "button", name "Promotion"; never Finish
+    close_x: Target | None
+
+
+_PROMO_FRAGMENT = re.compile(r"^pro(m(o(t(i(o(n)?)?)?)?)?)?$", re.IGNORECASE)
+
+
+def parse_promotion_dialog(frame: Frame) -> PromotionInfo | None:
+    tokens = ocr(frame.image)
+    if not _has(tokens, r"^soldierpromotion$", R.PROMO_TITLE):
+        return None
+    costs, shortfall = _parse_costs(frame, tokens, R.PROMO_COSTS)
+    button = _teal_by_colour(frame, tokens, "Promotion", _PROMO_FRAGMENT, R.PROMO_BUTTON_ROW)
+    duration = None
+    if button is not None:
+        for text in button.texts:
+            duration = parse_duration(text)
+            if duration is not None:
+                break
+    qty = None
+    for t in find_text(tokens, r"^\d{1,7}$", R.PROMO_QTY_BOX):
+        qty = int(t.compact)
+        break
+    return PromotionInfo(costs, shortfall, qty, duration, button, find_dialog_close_x(frame))
 
 
 # ------------------------------------------------------------ Tech Research (Academy tree)
