@@ -74,8 +74,8 @@ class GameConfig:
 
 @dataclass
 class SafetyConfig:
-    max_taps_per_cycle: int = 30
-    max_taps_per_hour: int = 120
+    max_taps_per_cycle: int = 50
+    max_taps_per_hour: int = 200
     stop_file: str = "STOP"
 
     def __post_init__(self) -> None:
