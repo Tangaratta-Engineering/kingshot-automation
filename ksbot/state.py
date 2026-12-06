@@ -38,6 +38,8 @@ class State:
     training_idle: list[str] = field(default_factory=list)  # types last seen idle but unfilled
     research_end: datetime | None = None  # Tech Research row countdown / chosen research end
     furniture_recheck: datetime | None = None  # re-check soon after a furniture Upgrade (builder queue)
+    camp_wanted: dict[str, datetime] = field(default_factory=dict)  # troop type -> when construction
+    # found its camp (Barracks/Stable/Range) busy training; troop training leaves that type alone
     research_idle: bool = False  # Tech Research last seen idle but not started
     auto_join_expiry: datetime | None = None
     tasks: dict[str, TaskRecord] = field(default_factory=dict)
@@ -59,6 +61,12 @@ class State:
         d[name] = d.get(name, 0) + by
         return d[name]
 
+    def camps_held(self, now: datetime, max_age_hours: float = 12.0) -> set[str]:
+        """Troop types whose camp construction wants to upgrade (entries older than the cap are
+        ignored so a missed clear can never stop a troop type for good)."""
+        return {t for t, since in self.camp_wanted.items()
+                if (now - since).total_seconds() < max_age_hours * 3600}
+
     def prune_counters(self, today: date, keep_days: int = 7) -> None:
         for key in list(self.counters):
             try:
@@ -77,6 +85,7 @@ class State:
             "training_idle": list(self.training_idle),
             "research_end": _iso(self.research_end),
             "furniture_recheck": _iso(self.furniture_recheck),
+            "camp_wanted": {k: _iso(v) for k, v in self.camp_wanted.items()},
             "research_idle": self.research_idle,
             "auto_join_expiry": _iso(self.auto_join_expiry),
             "tasks": {
@@ -105,6 +114,7 @@ class State:
         s.training_idle = [str(k) for k in (d.get("training_idle") or [])]
         s.research_end = _dt(d.get("research_end"))
         s.furniture_recheck = _dt(d.get("furniture_recheck"))
+        s.camp_wanted = {str(k): _dt(v) for k, v in (d.get("camp_wanted") or {}).items() if v}
         s.research_idle = bool(d.get("research_idle", False))
         s.auto_join_expiry = _dt(d.get("auto_join_expiry"))
         for n, t in (d.get("tasks") or {}).items():

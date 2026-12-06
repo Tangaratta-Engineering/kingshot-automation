@@ -104,6 +104,7 @@ class TroopTrainingTask:
             self._close(ctx)
             return TaskResult("failed", None, "no Troops Training rows read (screenshot saved)")
 
+        held = ctx.state.camps_held(ctx.now()) & set(enabled)  # construction wants these camps
         fresh = True  # `rows` was read after the last navigation, so its targets are usable
         attempts = max(1, self.config.tasks.troop_training.max_attempts_per_type)
         for troop in enabled:
@@ -119,13 +120,19 @@ class TroopTrainingTask:
                     if row is None or row.state not in FILLABLE:
                         ctx.log.info("%s: no longer idle after re-reading the panel", troop)
                         break
+                if troop in held:
+                    ctx.log.info("%s: camp is held for construction; not training it", troop)
+                    if row.state == "completed" and row.check is not None:
+                        if self._collect_only(ctx, troop, row, progress):
+                            fresh = False  # the screen changed; the next type re-reads the panel
+                    break
                 fresh = False
                 if self._train_type(ctx, troop, row, progress):
                     progress.filled.append(troop)
                     break
 
         left = [t for t in enabled
-                if t not in progress.filled and progress.rows.get(t) is not None
+                if t not in progress.filled and t not in held and progress.rows.get(t) is not None
                 and progress.rows[t].state in FILLABLE]
         ctx.state.training_idle = left
         self._close(ctx)
@@ -200,6 +207,25 @@ class TroopTrainingTask:
                                    " after collecting; not touching anything unrecognised")
             return self._continue(ctx, troop, frame, screen)
         return self._from_arrow(ctx, troop, row)
+
+    def _collect_only(self, ctx: Context, troop: str, row, progress: "_Progress") -> bool:
+        """Collect finished troops from a camp construction wants to upgrade: tick, then tap the
+        building once if the camera lands on the plain city. Never trains. True = a collect was
+        tapped (the screen has changed, so the panel must be re-read)."""
+        if troop in progress.collected:
+            return False
+        progress.collected.add(troop)
+        self._tap(ctx, row.check, f"collect completed troops, {troop} (camp held)")
+        frame, screen = self._resolve(ctx, _AFTER_ARROW + ("TRAINING_IN_PROGRESS",),
+                                      ("BUILDING_MENU", "TRAINING", "TRAINING_IN_PROGRESS",
+                                       "HOME_PANEL_OPEN"))
+        if screen in _screens("HOME"):
+            self._collect_at_building(ctx, troop, frame, progress)
+        try:
+            navigation.ensure_home(ctx)
+        except DryRunStop as e:
+            ctx.log.info("%s", e)
+        return True
 
     def _collect_at_building(self, ctx: Context, troop: str, frame: Frame, progress: "_Progress"):
         """Plain city after the tick tap: tap the building at the camera centre ONCE (collects the
