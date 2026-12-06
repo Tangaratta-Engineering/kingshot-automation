@@ -181,8 +181,8 @@ TIGHT_GEM_NAV_TARGETS = frozenset({
 #   Tactics, Cavalry Charge, Defensive, Picket Lines) trip the detector, which stopped all research
 #   on the battle tree (logs 12-05/12-06). Tapping a node only opens its popup; the popup's Research
 #   and Finish buttons keep the full gem check.
-# - troop_tier: a tier hex of the troop training screen; the blue-armoured tiers (IV, V) trip the
-#   detector. Selecting a tier only changes which troop is shown; the Promotion button keeps the
+# - troop_tier: a tier hex of the troop training screen; the tier hexes trip the detector (all
+#   five did on the real capture). Selecting a tier only changes which troop is shown; the Promotion button keeps the
 #   full gem check.
 GEM_EXEMPT_NAV_TARGETS = frozenset({"building_at_camera", "tech_node", "troop_tier"})
 

@@ -142,3 +142,8 @@ def test_gate_exempts_only_the_tier_hex_from_the_gem_colour_check(tmp_path, monk
     ctx.gate.gem_check = lambda image, box: False
     assert ctx.gate._check(btn(frame, "Promotion", BOX_PROMOTION)) is None
     assert ctx.gate._check(btn(frame, "Finish", BOX_PROMOTION)) is not None
+
+
+def test_a_promoting_row_is_a_busy_row_not_an_unknown_one():
+    from ksbot.screens import _BUSY_WORD
+    assert _BUSY_WORD.search("Promoting") and _BUSY_WORD.search("Training")

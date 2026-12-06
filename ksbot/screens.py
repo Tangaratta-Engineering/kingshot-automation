@@ -410,7 +410,7 @@ BUILDING_QUEUE = (r"buildingqueue$", (r"troopstraining$", r"techresearch$"))
 
 _IDLE = re.compile(r"^[il]dle", re.IGNORECASE)
 _COMPLETED = re.compile(r"^c[o0]mplete[dt]?$", re.IGNORECASE)
-_BUSY_WORD = re.compile(r"(upgrad|train|research|build)ing", re.IGNORECASE)
+_BUSY_WORD = re.compile(r"(upgrad|train|research|build|promot)ing", re.IGNORECASE)
 
 
 def _union(boxes: list[Box]) -> Box:

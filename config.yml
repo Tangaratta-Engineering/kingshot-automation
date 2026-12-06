@@ -34,6 +34,10 @@ tasks:
     cavalry: true
     archer: true
     max_attempts_per_type: 1       # tries per idle type per cycle; a retry re-reads the panel
+    promote: false                 # promote the lowest promotable tier instead of training new troops.
+                                   # BEFORE turning on: confirm on the device that a later plain Train
+                                   # does not keep the lower tier selected (it would train Rookie troops)
+    promote_min_troops: 1          # only promote a tier holding at least this many troops
   tech_research:
     enabled: true                  # first live run still pending: watch it (set false to stop it)
     max_swipes: 4                  # bounded downward swipes on the tech tree when nothing is available on screen (0-4) PER TAB
