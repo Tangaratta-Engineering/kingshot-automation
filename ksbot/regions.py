@@ -13,6 +13,7 @@ SCREEN_W, SCREEN_H = 720, 1280
 # --- Home screen -----------------------------------------------------------------
 HUD_TOP: Box = (0, 0, 720, 100)  # animated: timers, population, resources, gems
 HUD_GEM: Box = (586, 4, 126, 52)  # orange cart + blue gem pile + balance (top right)
+HUD_VIP: Box = (586, 58, 130, 46)  # "VIP 4" badge under the gem balance
 BOTTOM_NAV: Box = (0, 1175, 720, 105)  # Conquest / Heroes / Backpack / Shop / Alliance / World
 CHAT_TICKER: Box = (0, 1095, 720, 80)  # player chat: never trust text here
 # Left-edge growth-panel tab. Closed: arrow points right at ~(15,548). Open: the tab sits
