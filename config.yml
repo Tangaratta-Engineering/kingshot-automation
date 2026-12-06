@@ -9,8 +9,8 @@ game:
   package: com.run.tower.defense
 
 safety:
-  max_taps_per_cycle: 30
-  max_taps_per_hour: 120
+  max_taps_per_cycle: 50
+  max_taps_per_hour: 200
   stop_file: STOP          # create this file to stop the bot
 
 scheduling:
