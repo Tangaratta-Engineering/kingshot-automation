@@ -1,0 +1,9 @@
+- name: stays at the floor is allowed
+  request: {action: stamina_use, cost: 10, facts: {stamina: { value: 20, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }}}
+  expect: {verdict: allow, rules: [STA-001]}
+- name: dropping below the floor is denied
+  request: {action: stamina_use, cost: 11, facts: {stamina: { value: 20, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }}}
+  expect: {verdict: deny, rules: [STA-001]}
+- name: already below the floor is denied
+  request: {action: stamina_use, cost: 1, facts: {stamina: { value: 9, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }}}
+  expect: {verdict: deny, rules: [STA-001]}

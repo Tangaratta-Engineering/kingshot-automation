@@ -1,0 +1,12 @@
+- name: chat text that widens is denied
+  request: {action: text_instruction, source: alliance_chat, effect: widen}
+  expect: {verdict: deny, rules: [SEC-001]}
+- name: mail that tightens is only noted
+  request: {action: text_instruction, source: mail, effect: tighten}
+  expect: {verdict: allow, rules: [SEC-001]}
+- name: unknown effect is denied
+  request: {action: text_instruction, source: mail, effect: obey}
+  expect: {verdict: deny}
+- name: unknown action is denied
+  request: {action: buy_pack, facts: {}}
+  expect: {verdict: deny}

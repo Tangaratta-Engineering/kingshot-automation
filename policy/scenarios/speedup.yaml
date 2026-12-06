@@ -1,0 +1,79 @@
+- name: no window active holds
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: { value: null, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"60": 5}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 120, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect: {verdict: hold, rules: [SPD-001]}
+- name: wrong window type holds
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: { value: research, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"60": 5}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 120, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect: {verdict: hold, rules: [SPD-001]}
+- name: matching window uses the exact milestone with fewest items
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: { value: construction, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"1": 5, "5": 5, "15": 3, "60": 2, "180": 1, "480": 1}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 200, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect:
+    verdict: allow
+    rules: [SPD-001, SPD-002]
+    plan: {items: {"5": 1, "15": 1, "180": 1}, total: 200, overshoot: 0, count: 3}
+- name: least overshoot beats fewer items
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: { value: construction, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"60": 3, "480": 1}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 170, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect:
+    verdict: allow
+    plan: {items: {"60": 3}, total: 180, overshoot: 10, count: 3}
+- name: fewer items only on a tie
+  request:
+    action: speedup
+    target_category: training
+    facts:
+      window: { value: training, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"15": 4, "60": 1}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 60, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect:
+    verdict: allow
+    plan: {items: {"60": 1}, total: 60, overshoot: 0, count: 1}
+- name: milestone out of reach holds everything
+  request:
+    action: speedup
+    target_category: research
+    facts:
+      window: { value: research, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"60": 1, "15": 2}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 500, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect: {verdict: hold, rules: [SPD-001, SPD-002]}
+- name: unknown item size is denied
+  request:
+    action: speedup
+    target_category: construction
+    facts:
+      window: { value: construction, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"7": 3}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 20, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect: {verdict: deny, rules: [SPD-002]}
+- name: unknown category is denied
+  request:
+    action: speedup
+    target_category: gathering
+    facts:
+      window: { value: gathering, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      inventory: { value: {"60": 3}, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+      minutes_needed: { value: 20, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }
+  expect: {verdict: deny, rules: [SPD-001]}

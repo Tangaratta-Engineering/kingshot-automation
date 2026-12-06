@@ -1,0 +1,9 @@
+- name: under the cap is allowed
+  request: {action: capped_action, kind: replenish, used: 9, cap: 10}
+  expect: {verdict: allow, rules: [RES-001]}
+- name: at the cap is denied
+  request: {action: capped_action, kind: replenish, used: 10, cap: 10}
+  expect: {verdict: deny, rules: [RES-001]}
+- name: a zero cap means never
+  request: {action: capped_action, kind: furniture, used: 0, cap: 0}
+  expect: {verdict: deny, rules: [RES-001]}

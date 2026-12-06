@@ -1,0 +1,6 @@
+- name: gem spend is always denied
+  request: {action: gem_spend, facts: {}}
+  expect: {verdict: deny, rules: [GEM-001]}
+- name: gem spend is denied even with perfect facts
+  request: {action: gem_spend, facts: {gems: { value: 1456, observed_at: "2026-12-07T08:58:00+10:00", confidence: 0.98, source: dual_ocr }}}
+  expect: {verdict: deny, rules: [GEM-001]}
