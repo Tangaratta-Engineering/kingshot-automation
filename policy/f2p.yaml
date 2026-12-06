@@ -18,6 +18,7 @@ rules:
       the least overshoot; fewer items only on a tie. If the milestone is out of reach with what
       is in the backpack, hold everything.
     sizes_minutes: [1, 5, 15, 60, 180, 480]
+    max_needed_minutes: 500000  # a bigger target is a misread number, not a real milestone
   STA-001:
     rationale: Stamina never drops below the floor, so there is always enough for an emergency.
     floor: 10

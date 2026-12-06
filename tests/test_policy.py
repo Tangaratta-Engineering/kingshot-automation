@@ -145,3 +145,113 @@ def test_decision_log_appends_one_line_per_decision(tmp_path):
     assert first["llm_input_hash"] == digest("prompt") != digest("answer")
     assert "prompt" not in lines[0]
     assert json.loads(lines[1])["llm_input_hash"] is None
+
+
+# ---------------------------------------------------------------- hardening (review of PR #11)
+def _fact(v, conf=0.99, at="2026-12-07T08:59:00+10:00"):
+    return {"value": v, "observed_at": at, "confidence": conf, "source": "t"}
+
+
+def _stamina(stamina, cost, **fact_kw):
+    return {"action": "stamina_use", "cost": cost, "facts": {"stamina": _fact(stamina, **fact_kw)}}
+
+
+def _speed(inv, needed, window="construction", **kw):
+    return {"action": "speedup", "target_category": "construction",
+            "facts": {"window": _fact(window), "inventory": _fact(inv, **kw),
+                      "minutes_needed": _fact(needed)}}
+
+
+P = load_policy(POLICY)
+
+
+@pytest.mark.parametrize("conf", [float("nan"), float("inf"), 5, 1.01, -1, True, "0.99", None])
+def test_bad_confidence_never_allows(conf):
+    assert decide(P, _stamina(80, 5, conf=conf), NOW).verdict == "defer"
+
+
+@pytest.mark.parametrize("conf,expected", [(0.9, "allow"), (1, "allow"), (0.8999, "defer")])
+def test_confidence_boundaries(conf, expected):
+    assert decide(P, _stamina(80, 5, conf=conf), NOW).verdict == expected
+
+
+def test_age_boundary_is_inclusive_at_the_limit():
+    at_limit = (NOW - timedelta(seconds=600)).isoformat()
+    over = (NOW - timedelta(seconds=601)).isoformat()
+    assert decide(P, _stamina(80, 5, at=at_limit), NOW).verdict == "allow"
+    assert decide(P, _stamina(80, 5, at=over), NOW).verdict == "defer"
+
+
+@pytest.mark.parametrize("stamina,cost", [(20, 10.9), ("80", 5), (80, "5"), (True, 5), (80, True),
+                                          (float("nan"), 5), (80, float("inf")), (80, -1),
+                                          (float("inf"), 5)])
+def test_stamina_numbers_must_be_real_whole_numbers(stamina, cost):
+    assert decide(P, _stamina(stamina, cost), NOW).verdict in ("deny", "defer")
+
+
+def test_whole_floats_are_accepted():
+    assert decide(P, _stamina(80.0, 5.0), NOW).verdict == "allow"
+
+
+@pytest.mark.parametrize("used,cap", [(9.9, 10), (True, 10), (1, True), ("1", 10), (-1, 10), (1, -1),
+                                      (float("inf"), 10), (1, float("nan"))])
+def test_cap_numbers_must_be_real_whole_numbers(used, cap):
+    req = {"action": "capped_action", "kind": "replenish", "used": used, "cap": cap}
+    assert decide(P, req, NOW).verdict == "deny"
+
+
+@pytest.mark.parametrize("action", [[], {}, 5, None, ("a",), 1.5])
+def test_unhashable_or_odd_actions_deny_without_raising(action):
+    assert decide(P, {"action": action}, NOW).verdict == "deny"
+
+
+@pytest.mark.parametrize("at", ["0001-01-01T00:00:00", "9999-12-31T23:59:59", "", None, 12345,
+                                "2026-13-45"])
+def test_extreme_or_odd_timestamps_defer_without_raising(at):
+    assert decide(P, _stamina(80, 5, at=at), NOW).verdict == "defer"
+
+
+@pytest.mark.parametrize("needed", [0, -5, 0.5])
+def test_nothing_or_fractional_needed_does_not_allow(needed):
+    assert decide(P, _speed({"60": 5}, needed), NOW).verdict in ("hold", "deny")
+
+
+def test_huge_target_is_denied_quickly():
+    import time
+    t = time.time()
+    v = decide(P, _speed({"480": 100000}, 10_000_000), NOW)
+    assert v.verdict == "deny" and time.time() - t < 1
+
+
+@pytest.mark.parametrize("inv", [{"60": -5}, {"60": True}, {"60": 1.5}, {"60": "x"}, {True: 3},
+                                 {"60.9": 2}, {"x": 2}, {"60": float("inf")}])
+def test_bad_inventories_never_allow(inv):
+    assert decide(P, _speed(inv, 60), NOW).verdict in ("deny", "defer")
+
+
+@pytest.mark.parametrize("which", ["inventory", "minutes_needed"])
+def test_stale_inventory_or_target_defers(which):
+    req = _speed({"60": 5}, 60)
+    req["facts"][which]["observed_at"] = (NOW - timedelta(hours=1)).isoformat()
+    assert decide(P, req, NOW).verdict == "defer"
+
+
+def test_loader_rejects_duplicates_and_policy_is_read_only(tmp_path):
+    with pytest.raises(PolicyError, match="repeat"):
+        load_policy(_write(tmp_path, lambda r: r["rules"]["SPD-001"].__setitem__(
+            "categories", ["construction", "construction"])))
+    with pytest.raises(TypeError):
+        P.rules["GEM-001"]["rationale"] = "x"
+    with pytest.raises(AttributeError):
+        P.param("SPD-001", "categories").append("gathering")
+
+
+def test_decision_log_survives_nan_and_odd_requests(tmp_path):
+    log = DecisionLog(tmp_path / "d.jsonl")
+    req = _stamina(float("nan"), 5)
+    log.record(NOW, req, decide(P, req, NOW))
+    log.record(NOW, "not a dict", decide(P, "not a dict", NOW))
+    lines = (tmp_path / "d.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        json.loads(line, parse_constant=lambda c: pytest.fail(f"non-strict JSON {c}"))
