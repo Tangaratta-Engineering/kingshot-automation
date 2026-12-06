@@ -31,6 +31,7 @@ COOLDOWN = datetime.timedelta(hours=1)
 BAD_LINE = re.compile(r"\b(ERROR|ALERT)\b|Traceback")
 
 HEARTBEAT = datetime.timedelta(hours=4)
+MAX_NOTIFY_CHARS = 1500  # one plain-ASCII report; long enough to carry the cause and the restart steps
 SSH_TARGET = "hp-server"
 NANOCLAW = (
     "export PATH=$HOME/.nvm/versions/node/v22.22.3/bin:$PATH; cd ~/projects/nanoclaw-2.0 && "
@@ -81,7 +82,7 @@ def keep_awake() -> None:
 def notify(msg: str) -> None:
     """Send a short plain-ASCII report to George's assistant (best effort, never raises)."""
     clean = re.sub(r"[^A-Za-z0-9 .,:;()/%+=_-]", " ", msg)
-    clean = re.sub(r"\s+", " ", clean).strip()[:600]
+    clean = re.sub(r"\s+", " ", clean).strip()[:MAX_NOTIFY_CHARS]
     try:
         subprocess.run(["ssh", SSH_TARGET, NANOCLAW.format(msg="Kingshot bot: " + clean)],
                        capture_output=True, text=True, timeout=90)
@@ -89,17 +90,51 @@ def notify(msg: str) -> None:
         print(f"[supervisor] could not notify assistant: {e}")
 
 
+def _when(iso: str | None) -> str:
+    """'15:04' for a time today, '12-07 15:04' for another day, '?' when unknown."""
+    try:
+        t = datetime.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "?"
+    return t.strftime("%H:%M") if t.date() == datetime.date.today() else t.strftime("%m-%d %H:%M")
+
+
 def status_line() -> str:
+    """What the bot is keeping alive, in words a reader who has never seen the code can follow."""
     try:
         s = json.loads(STATE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "state unreadable"
-    ends = {k: v[11:16] for k, v in (s.get("queue_end") or {}).items()}
-    bits = [f"queue end times {ends}" if ends else "no queue end times",
-            f"auto-join expires {(s.get('auto_join_expiry') or '?')[:16]}"]
-    for name, rec in (s.get("tasks") or {}).items():
-        bits.append(f"{name}: {rec.get('last_result')}")
+    bits = []
+    for k, v in sorted((s.get("queue_end") or {}).items()):
+        bits.append(f"building queue {int(k) + 1} finishes {_when(v)}")
+    for name, v in (s.get("training_end") or {}).items():
+        bits.append(f"{name} training finishes {_when(v)}")
+    if s.get("research_end"):
+        bits.append(f"tech research finishes {_when(s['research_end'])}")
+    elif s.get("research_idle"):
+        bits.append("no tech research running")
+    bits.append(f"alliance auto-join expires {_when(s.get('auto_join_expiry'))}")
+    results = ", ".join(f"{n} {r.get('last_result')}" for n, r in (s.get("tasks") or {}).items())
+    if results:
+        bits.append("last task results: " + results)
     return "; ".join(bits)
+
+
+RESTART_STEPS = ("To resume: on the Windows PC, in the kingshot project folder, delete the file STOP if it "
+                 "exists, then run .venv/Scripts/python.exe supervisor.py (it starts the bot live).")
+
+
+def describe_exit(returncode: int, stop_present: bool, last_log_line: str, status: str) -> str:
+    """The message sent when the bot exits. The reader (an assistant that has not seen this code)
+    needs to know: was it deliberate, what is the bot, what is at stake, and how to resume."""
+    what = ("The bot is the automation that plays Kingshot on the Windows PC; supervisor.py runs it "
+            "and has also stopped, so nothing restarts it by itself.")
+    if stop_present:
+        return (f"Planned stop, not a fault: the STOP file was present, so the bot was stopped on purpose. "
+                f"{what} {RESTART_STEPS} While it is down these lapse: {status}")
+    return (f"Unexpected stop: the bot exited with code {returncode}. Last log line: {last_log_line}. "
+            f"{what} {RESTART_STEPS} While it is down these lapse: {status}")
 
 
 def diagnose(reason: str) -> None:
@@ -165,7 +200,9 @@ def main() -> int:
                 diagnose(reason)
             if proc.poll() is not None:
                 print("[supervisor] bot has exited; supervisor ending (no auto-restart)")
-                notify(f"bot has exited with code {proc.returncode}; the supervisor has stopped and nothing will restart it.")
+                last_line = (tail(1) or "").strip()[:200]
+                stop_present = (ROOT / "STOP").exists() or "STOP file present" in tail(5)
+                notify(describe_exit(proc.returncode, stop_present, last_line, status_line()))
                 return proc.returncode or 0
     except KeyboardInterrupt:
         proc.terminate()
